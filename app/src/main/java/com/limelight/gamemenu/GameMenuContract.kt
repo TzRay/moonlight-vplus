@@ -36,18 +36,47 @@ internal data class GameMenuComposeUiState(
     val restoreMicrophoneEntry: Boolean = false,
     val touchpadSensitivity: TouchpadSensitivityState = TouchpadSensitivityState(),
     val quickEditMode: Boolean = false,
+    val specialKeyReorderMode: Boolean = false,
+    val specialKeyPickedIndex: Int = -1,
+    val specialKeySelectMode: Boolean = false,
+    val specialKeyCheckedIndexes: Set<Int> = emptySet(),
     val usbForwardingEnabled: Boolean = false,
     val isSubmenu: Boolean = false,
     val pageLayout: GameMenuPageLayout = GameMenuPageLayout.STANDARD,
     val pageGeneration: Int = 0,
+    val pageFocusRequest: Int = 0,
+    val initialFocusOptionKey: String? = null,
     val controllerNavigationActive: Boolean = false
 )
 
 internal enum class GameMenuPageLayout {
     STANDARD,
+    SPECIAL_KEYS,
     TOUCH_MODE,
-    MICROPHONE
+    MICROPHONE,
+    PERF_OVERLAY,
+    PERF_METRICS
 }
+
+/** 特殊按键矩阵面板与 GameMenu 之间的事件契约。 */
+internal data class SpecialKeyPanelCallbacks(
+    val onSend: (Int) -> Unit = {},
+    val onAdd: () -> Unit = {},
+    val onDelete: () -> Unit = {},
+    val onEdit: (Int) -> Unit = {},
+    val onReorderToggle: () -> Unit = {},
+    val onPick: (Int) -> Unit = {},
+    val onMove: (Int, Int) -> Unit = { _, _ -> },
+    val onTileTap: (Int) -> Unit = {},
+    val onSelectToggle: () -> Unit = {},
+    val onCheck: (Int) -> Unit = {},
+    val onSelectAll: () -> Unit = {},
+    val onDeleteChecked: () -> Unit = {},
+    val onRemoveKey: (Int) -> Unit = {},
+    val onDragCommit: () -> Unit = {},
+    val onImport: () -> Unit = {},
+    val onShare: () -> Unit = {}
+)
 
 enum class GameMenuOptionPresentation {
     DEFAULT,
@@ -57,14 +86,16 @@ enum class GameMenuOptionPresentation {
 
 internal fun gameMenuChildDialogOption(
     label: String,
-    action: Runnable
+    action: Runnable,
+    focusKey: String? = null
 ) = GameMenu.MenuOption(
     label = label,
     isWithGameFocus = false,
     runnable = action,
     iconKey = null,
     isShowIcon = false,
-    isKeepDialog = true
+    isKeepDialog = true,
+    focusKey = focusKey
 )
 
 internal class GameMenuGuideDismissController {

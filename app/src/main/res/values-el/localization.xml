@@ -18,7 +18,7 @@
     <string name="mic_error_resume">Αδυναμία συνέχισης μικροφώνου: αποτυχία αρχικοποίησης</string>
     <string name="mic_error_init_detail">Αποτυχία αρχικοποίησης μικροφώνου: %1$s</string>
     <string name="connection_not_paired">Η συσκευή δεν είναι συζευγμένη με τον υπολογιστή</string>
-    <string name="connection_hdr_unsupported">Η GPU του PC δεν υποστηρίζει ροή HDR. Η ροή θα είναι SDR.</string>
+    <string name="connection_hdr_unsupported">Ο υπολογιστής-οικοδεσπότης δεν υποστηρίζει ροή HDR. Η ροή θα είναι SDR.</string>
     <string name="connection_above_4k_host">Ο host PC δεν υποστηρίζει ροή σε αναλύσεις άνω των 4K.</string>
     <string name="connection_above_4k_client">Η συσκευή πρέπει να υποστηρίζει HEVC ή AV1 για ροή άνω των 4K.</string>
     <string name="connection_4k_update">Ενημερώστε το GeForce Experience για ροή σε 4K. Η ροή θα είναι 1080p.</string>
@@ -36,8 +36,6 @@
     <string name="connection_foreign_session_quit">Αυτή η συνεδρία ξεκίνησε από άλλη συσκευή. Τερματίστε τη σε αυτή τη συσκευή ή στο PC. (Κωδικός σφάλματος: %1$d)</string>
     <string name="connection_app_minimized">Η εφαρμογή είναι ελαχιστοποιημένη. Επαναφέρετέ την στο PC ή τερματίστε τη συνεδρία και ξεκινήστε ξανά τη ροή.</string>
     <string name="addpc_ipv6_hint">\n\nΓια IPv6, ελέγξτε:\n1. Το τείχος προστασίας του modem επιτρέπει κίνηση IPv6.\n2. Η προώθηση θυρών IPv6 είναι ενεργή στον δρομολογητή.\n3. Οι ρυθμίσεις τείχους προστασίας IPv6 στον υπολογιστή.</string>
-    <string name="address_selection_title">Επιλέξτε διεύθυνση σύνδεσης</string>
-    <string name="address_host_name">Όνομα κεντρικού υπολογιστή</string>
     <string name="keyboard_tab_main">Κύρια</string>
     <string name="keyboard_tab_nav">Πλοήγ.</string>
     <string name="keyboard_tab_num">Αριθ.</string>
@@ -55,6 +53,7 @@
     <string name="direction_down">ΚΑΤΩ</string>
     <string name="editor_title">Τίτλος:</string>
     <string name="pc_icon_description">Εικονίδιο PC</string>
+    <string name="pc_avatar_quick_start">Γρήγορη εκκίνηση: %1$s</string>
     <string name="pc_status_description">Επικάλυψη κατάστασης</string>
     <string name="loading_description">Φόρτωση</string>
     <string name="root_mouse_unavailable">Η συσκευή δεν έχει root: η κατάληψη ποντικιού δεν είναι διαθέσιμη</string>
@@ -106,7 +105,6 @@
     <string name="address_remote">Απομακρυσμένο δίκτυο</string>
     <string name="address_manual">Χειροκίνητη διεύθυνση</string>
     <string name="address_ipv6">Δίκτυο IPv6</string>
-    <string name="address_other">Άλλο δίκτυο</string>
     <string name="crown_delete_prefix">"Διαγραφή: "</string>
     <string name="keyboard_full">Πλήρες</string>
     <string name="easytier_nat_other">Άλλος τύπος (%1$d)</string>

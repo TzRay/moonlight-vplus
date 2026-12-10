@@ -98,6 +98,7 @@
     <string name="help"> 帮助 </string>
     <string name="delete_pc_msg"> 你确定要删除这台电脑？ </string>
     <string name="slow_connection_msg"> 与电脑连接过慢。\n 请降低码率。</string>
+    <string name="stream_network_unstable">网络不稳</string>
     <string name="poor_connection_msg"> 与电脑连接不良。</string>
     <string name="perf_overlay_decoder">解码器： %1$s</string>
     <string name="perf_overlay_incomingfps">网络接收帧数： %1$.2f FPS</string>
@@ -122,7 +123,7 @@
     <string name="quick_start_load_app_list_first">还没有应用缓存，正在打开应用列表先加载一次</string>
     <string name="error_desktop_special_app_unsupported">当前主机不支持桌面快速启动。请先打开应用列表加载一次，或升级 Foundation Sunshine。</string>
     <string name="error_vdd_unsupported">当前主机不支持虚拟显示器串流。</string>
-    <string name="error_vdd_unavailable">主机虚拟显示器驱动当前不可用。请安装或修复 ZakoVDD 后重试。</string>
+    <string name="error_vdd_unavailable">主机虚拟显示器驱动当前不可用。请在主机上安装或修复基地虚拟显示器后重试。</string>
     <string name="applist_quit_app"> 退出中 </string>
     <string name="applist_quit_success"> 成功退出串流 </string>
     <string name="applist_quit_fail"> 退出串流失败 </string>
@@ -236,6 +237,13 @@
     <string name="summary_fps_list">高帧数提升视频流流畅度，低帧数提升在低端设备中的串流体验。</string>
     <string name="title_seekbar_bitrate">串流码率</string>
     <string name="summary_seekbar_bitrate">高码率画质更清晰，但更占带宽；低码率适合较慢或不稳定的网络。画面卡顿时先降低码率，画质不够清晰且网络稳定时再提高；1080p60 可先从 10–20 Mbps 试起。</string>
+    <string name="title_dual_bitrate">双码率</string>
+    <string name="title_normal_bitrate">非流量网络码率</string>
+    <string name="title_metered_bitrate">流量网络码率</string>
+    <string name="summary_dual_bitrate_values">非流量 %1$s · 流量 %2$s</string>
+    <string name="bitrate_profile_normal">非流量网络</string>
+    <string name="bitrate_profile_metered">流量网络</string>
+    <string name="game_menu_bitrate_profile">当前档位：%1$s</string>
     <string name="title_adaptive_bitrate">智能码率</string>
     <string name="summary_adaptive_bitrate">根据丢包/延迟自动调节码率，优先由 Sunshine 服务端决策，不支持时回退到客户端本地控制器。</string>
     <string name="game_menu_adaptive_bitrate_tip">根据丢包/延迟自动调节码率，优先由 Sunshine 服务端决策。智能码率从基准码率开始，并围绕它动态调整；最低和最高范围由所选智能码率模式决定。</string>
@@ -302,15 +310,15 @@
     <string name="toast_zero_deadzone_warning" formatted="false">0% 死区会发送所有非零摇杆位移，手柄漂移可能导致意外移动。</string>
     <string name="title_checkbox_xb1_driver">Xbox 360/One USB 手柄驱动</string>
     <string name="summary_checkbox_xb1_driver">为缺少原生 Xbox 手柄支持的设备启用内置 USB 驱动。</string>
-    <string name="title_dualsense_direct_bluetooth">DualSense 系统蓝牙输出（实验性）</string>
+    <string name="title_dualsense_direct_bluetooth">DualSense 系统蓝牙输出</string>
     <string name="summary_dualsense_direct_bluetooth">直接使用 Android 12+ 已配对的 DualSense 输出振动、自适应扳机和灯光；输入仍由 Android 处理，具体可用性取决于系统 ROM。</string>
     <string name="toast_dualsense_bluetooth_permission_denied">需要“附近的设备”权限才能使用 DualSense 系统蓝牙输出。</string>
-    <string name="title_dualsense_wireless_bridge">DualSense 无线桥接（实验性）</string>
+    <string name="title_dualsense_wireless_bridge">DualSense 无线桥接</string>
     <string name="summary_dualsense_wireless_bridge">使用独立的外置 USB 蓝牙适配器，在串流时自动查找并连接一个 DualSense；该适配器不能同时交给 Android 系统蓝牙使用。</string>
     <string name="title_checkbox_usb_bind_all">覆盖 Android 原生手柄支持</string>
     <string name="summary_checkbox_usb_bind_all">强制 Moonlight 的 USB 驱动接管所有受支持的 Xbox 手柄。</string>
     <string name="title_checkbox_enable_start_key_menu">长按 Start 打开操作轮盘</string>
-    <string name="summary_checkbox_enable_start_key_menu">长按 Start 后选择串流菜单、手柄鼠标模式、键盘或性能统计；关闭则停用这组快捷操作。</string>
+    <string name="summary_checkbox_enable_start_key_menu">长按 Start 打开轮盘：摇杆或十字键指向八个入口之一，松开 Start 即执行。要取消，先把摇杆或十字键从入口上移开，等高亮消失后再松开 Start。关闭则停用这组快捷操作。</string>
     <string name="title_controller_diagnostic">手柄快捷键测试</string>
     <string name="summary_controller_diagnostic">学习并测试客户端手柄快捷键</string>
     <string name="controller_diag_title">手柄快捷键测试</string>
@@ -330,12 +338,26 @@
     <string name="controller_diag_path_system">Android 系统输入</string>
     <string name="controller_diag_path_usb_takeover">V+ USB 接管</string>
     <string name="controller_diag_path_unavailable">当前不可用</string>
-    <string name="usb_shortcut_hold_hint">十字键松开立即执行；摇杆选择后松开 Start</string>
-    <string name="start_hold_wheel_menu">串流菜单</string>
-    <string name="start_hold_wheel_mouse">鼠标模式</string>
-    <string name="start_hold_wheel_keyboard">屏幕键盘</string>
-    <string name="start_hold_wheel_performance">性能信息</string>
-    <string name="start_hold_wheel_continue">继续游戏</string>
+    <string name="usb_shortcut_hold_hint">摇杆或十字键指向八个入口之一，松开 Start 即执行；取消则先移开，等高亮消失后再松开 Start</string>
+    <!-- Start hold wheel: only item names live on the wheel; the hint below it is its whole legend -->
+    <string name="start_wheel_item_menu">串流菜单</string>
+    <string name="start_wheel_item_mouse">鼠标模拟</string>
+    <string name="start_wheel_item_keyboard">屏幕键盘</string>
+    <string name="start_wheel_item_perf_show">显示图层</string>
+    <string name="start_wheel_item_perf_hide">隐藏图层</string>
+    <string name="start_wheel_item_disconnect">断开串流</string>
+    <string name="start_wheel_disconnecting">正在断开串流</string>
+    <string name="start_wheel_control_run">执行</string>
+    <string name="start_wheel_hint_cancel">高亮消失后再松开即取消</string>
+    <string name="start_wheel_control_cancel">取消</string>
+    <string name="start_wheel_item_gyro">体感助手</string>
+    <string name="start_wheel_item_game_bar">游戏栏</string>
+    <string name="start_wheel_item_win">Win 键</string>
+    <string name="start_wheel_toast_perf_floating">性能图层：悬浮</string>
+    <string name="start_wheel_toast_perf_locked">性能图层：固定</string>
+    <string name="start_wheel_toast_perf_hidden">性能图层：隐藏</string>
+    <string name="start_wheel_toast_gyro_on">体感助手已开启</string>
+    <string name="start_wheel_toast_gyro_off">体感助手已关闭</string>
     <string name="controller_diag_simulator_title">快捷键测试</string>
     <string name="controller_diag_simulator_summary">长按 Start，或按 Start + Select + LB + RB。</string>
     <string name="controller_diag_test_label">测试</string>
@@ -356,11 +378,11 @@
     <string name="controller_diag_no_buttons_pressed">未按下按键</string>
     <string name="controller_diag_available_shortcuts">可用快捷键</string>
     <string name="controller_diag_shortcut_menu_title">游戏菜单</string>
-    <string name="controller_diag_shortcut_menu_system">长按 Start，轮盘出现后点按十字键上。</string>
-    <string name="controller_diag_shortcut_menu_usb">长按 Start，轮盘出现后点按十字键上。</string>
+    <string name="controller_diag_shortcut_menu_system">长按 Start，轮盘出现后按住十字键上，再松开 Start 即打开菜单。</string>
+    <string name="controller_diag_shortcut_menu_usb">长按 Start，轮盘出现后按住十字键上，再松开 Start 即打开菜单。</string>
     <string name="controller_diag_shortcut_menu_pending">开始测试后会识别输入路径，并测试这个快捷键。</string>
     <string name="controller_diag_shortcut_mouse_title">鼠标模式</string>
-    <string name="controller_diag_shortcut_mouse_usb">长按 Start，轮盘出现后点按十字键右。</string>
+    <string name="controller_diag_shortcut_mouse_usb">长按 Start，轮盘出现后按住十字键右，再松开 Start 即切换鼠标模拟。</string>
     <string name="controller_diag_shortcut_exit_title">退出串流</string>
     <string name="controller_diag_shortcut_exit_summary">同时按下 Start、Select、LB 和 RB。</string>
     <string name="controller_diag_shortcut_performance_title">切换性能显示/隐藏</string>
@@ -536,7 +558,7 @@
     <string name="summary_disable_frame_drop"> 可能会减少在一些设备上的卡顿，但会增加延迟。 </string>
     <string name="title_video_format">视频编解码器</string>
     <string name="summary_video_format">不确定怎么选？请使用自动。大多数现代设备推荐 HEVC，通常能兼顾画质、带宽和 HDR；主机与设备都支持时，AV1 同等画质通常更省带宽，但部分设备解码延迟可能更高；H.264 兼容性最好，但需要更多带宽且不支持 HDR。</string>
-    <string name="title_enable_hdr">启用 HDR（实验性）</string>
+    <string name="title_enable_hdr">启用 HDR</string>
     <string name="summary_enable_hdr">在游戏、主机编码器和本设备均支持时启用 HDR 串流。串流菜单中的 HDR 开关用于切换 Windows HDR。</string>
     <string name="title_enable_hdr_high_brightness">HDR 使用屏幕最高亮度</string>
     <string name="summary_enable_hdr_high_brightness">HDR 串流期间把本机屏幕设为最高亮度，这会增加耗电与发热。</string>
@@ -633,7 +655,7 @@
     <string name="sunshine_webui_auth_pass_hint">密码</string>
     <string name="about_dialog_official_site">访问官网</string>
     <string name="pcview_menu_header_unknown">刷新中</string>
-    <string name="pcview_menu_header_offline">离线</string>
+    <string name="pcview_menu_header_offline">当前未连通</string>
     <string name="pcview_menu_header_online">在线</string>
     <string name="resolution_prefix_native">原生</string>
     <string name="text_native_res_dialog">流媒体服务器可能不支持原始分辨率或者 FPS。您可能需要手动为主机配置匹配的自定义显示模式。
@@ -717,6 +739,7 @@
     <string name="pacing_experimental_low_latency">实验性超低延迟</string>
 
     <string name="title_checkbox_absolute_mouse_mode">适合远程桌面的鼠标模式</string>
+    <string name="game_menu_external_mouse_desktop_summary">开启时按桌面位置定位，关闭时捕获外接鼠标，向游戏发送相对移动。</string>
     <string name="summary_checkbox_absolute_mouse_mode">这可以使得鼠标加速在远程桌面使用中表现得更自然，但它与许多游戏不兼容。</string>
     <string name="title_list_mouse_axis_correction">鼠标方向修正</string>
     <string name="summary_list_mouse_axis_correction">发送到主机前旋转被捕获的鼠标移动。仅在某些安卓设备错误旋转鼠标轴时修改。</string>
@@ -783,7 +806,7 @@
 \n
 \n尝试禁用 HDR 模式、更改流分辨率或更改主机 PC 的显示分辨率。</string>
     <string name="summary_full_range">请求主机发送全范围视频，并按全范围解码。仅在有限/全范围不匹配导致画面发灰、暗部压死或亮部细节丢失时尝试；此设置与 HDR 无关。</string>
-    <string name="title_full_range">强制全范围色彩（实验性）</string>
+    <string name="title_full_range">强制全范围色彩</string>
     <string name="pair_pairing_help">如果你的主机运行的是 Sunshine，那请前往Sunshine的网页界面输入PIN码。</string>
     <string name="pcview_menu_eol">NVIDIA GameStream 终止服务</string>
     <string name="perf_overlay_hostprocessinglatency">主机处理延迟最小值/最大值/平均值: %1$.1f/%2$.1f/%3$.1f ms</string>
@@ -792,10 +815,10 @@
     <string name="summary_checkbox_gamepad_touchpad_as_mouse">强制使用手柄触摸板来控制主机鼠标，即使在使用触摸板模拟游戏板时也是如此。</string>
     <string name="title_checkbox_gamepad_motion_sensors">允许使用手柄的运动传感器</string>
     <string name="summary_checkbox_gamepad_motion_sensors">使支持的主机能够在模拟具有运动传感器的游戏手柄时请求运动传感器数据。如果在游戏中未使用运动传感器，禁用可能会略微降低电源和网络使用量。</string>
-    <string name="summary_checkbox_gamepad_motion_sensors_android12">Android 12/12L 实验性功能，默认关闭。手柄断连时可能触发系统崩溃，仅用于测试。</string>
+    <string name="summary_checkbox_gamepad_motion_sensors_android12">Android 12/12L 默认关闭。手柄断连时可能触发系统崩溃。</string>
     <string name="title_gamepad_motion_sensors_android12_experimental">要在 Android 12/12L 上启用手柄运动传感器吗？</string>
-    <string name="message_gamepad_motion_sensors_android12_experimental">Android 12/12L 在启用此功能后处理手柄断连时可能崩溃，串流也可能中断。仅在测试此兼容路径时继续。</string>
-    <string name="videoformat_av1always">首选 AV1（实验性）</string>
+    <string name="message_gamepad_motion_sensors_android12_experimental">Android 12/12L 在启用此功能后处理手柄断连时可能崩溃，串流也可能中断。是否继续？</string>
+    <string name="videoformat_av1always">首选 AV1</string>
     <string name="videoformat_h264always">首选 H.264</string>
     <string name="toast_controller_type_changed">游戏手柄类型可能会因运动传感器模拟而改变</string>
     <string name="summary_checkbox_gamepad_motion_fallback">当手柄无法提供运动数据时，用当前 Android 设备的传感器模拟手柄运动；主机可能会将手柄识别为 PlayStation 手柄。</string>
@@ -826,14 +849,22 @@
 
     <!-- Crown feature area -->
     <string name="category_crown_features">王冠</string>
-    <string name="title_crown_super_features">启用 Crown 配置</string>
+    <string name="title_crown_super_features">已启用王冠</string>
     <string name="summary_crown_super_features">虚拟屏幕按键解决方案。把屏幕按键、快捷动作、触控模式和振动反馈设置作为命名配置整套切换。</string>
     <string name="summary_export_super_config">导出自定义按钮的和串流内设置的配置文件。</string>
     <string name="title_import_super_config">导入配置</string>
     <string name="summary_import_super_config">导入自定义按钮的和串流内设置的配置文件。</string>
     <string name="summary_merge_super_config">将新的配置的按键合并到现有配置中。</string>
     <string name="title_crown_config_management">管理 Crown 配置</string>
-    <string name="summary_crown_config_management">创建、选择、导入、导出或合并屏幕控制与触控配置。</string>
+    <string name="summary_crown_config_management">在这里选择、导入、导出或合并配置。新建请在串流中打开“王冠 → 切换配置 → 布局”。</string>
+    <string name="crown_profile_created">已创建“%1$s”，可在配置列表中切换。</string>
+    <string name="summary_crown_config_management_with_count">%1$d 套配置可切换</string>
+    <string name="summary_crown_enabled_state">%1$s · %2$d 个控件 · 已适配当前串流</string>
+    <string name="summary_crown_current_profile">启用王冠输入时使用的配置。</string>
+    <string name="summary_crown_current_profile_empty">还没有选择王冠配置。</string>
+    <string name="summary_crown_store_view">浏览布局预览和社区分享的配置。</string>
+    <string name="title_crown_import_package">导入王冠分享包</string>
+    <string name="summary_crown_import_package">从本机恢复一份分享的王冠配置。</string>
     <string name="crown_config_action_import">导入配置</string>
     <string name="crown_config_action_export">导出配置</string>
     <string name="crown_config_no_profiles">暂无可用的王冠配置档案</string>
@@ -859,6 +890,22 @@
     <string name="toast_back_key_menu_switch_2">已进入王冠配置</string>
     <string name="game_menu_edit_mode">编辑按键布局</string>
     <string name="game_menu_configure_settings">切换配置</string>
+    <string name="crown_menu_current_profile">当前配置</string>
+    <string name="crown_menu_profile_summary">%1$s · %2$d 个控件</string>
+    <string name="crown_menu_profile_hint">横屏 16:9 · 已适配当前串流</string>
+    <string name="crown_menu_change_profile">切换</string>
+    <string name="crown_menu_quick_controls">快速控制</string>
+    <string name="crown_menu_touch_input">触控输入</string>
+    <string name="crown_menu_touch_input_summary">触控板 + 鼠标指针</string>
+    <string name="crown_menu_vibration">震动反馈</string>
+    <string name="crown_menu_vibration_summary">设备震动与按键震动</string>
+    <string name="crown_menu_current_plan">当前方案</string>
+    <string name="crown_config_segment_layout">布局</string>
+    <string name="crown_config_segment_touch">触控</string>
+    <string name="crown_config_segment_feedback">振动</string>
+    <string name="crown_menu_settings_summary">触控灵敏度、滚轮速度、震动</string>
+    <string name="crown_menu_exit_crown">关闭王冠</string>
+    <string name="crown_menu_edit_layout">编辑布局</string>
 
     <!-- External display -->
     <string name="title_use_external_display">把串流发送到外接显示器</string>
@@ -927,7 +974,7 @@
 
     <!-- Tip strings -->
     <string name="tip_esc_exit">💡 串流小课堂：使用"退出"按钮可以快速完全地退出串流，让屏幕恢复到串流前的状态哦～</string>
-    <string name="tip_double_tap_mouse">💡 串流小课堂：主机列表页面长按顶部空白区域可以下载当前涩图呢～</string>
+    <string name="tip_double_tap_mouse">💡 串流小课堂：主机列表页面长按顶部空白区域可以保存当前背景图片。</string>
     <string name="tip_long_press_controller">💡 串流小课堂：长按应用可以选择使用虚拟显示器串流，超方便的！</string>
     <string name="tip_volume_keys">💡 串流小课堂：建议使用5GHz WiFi获得更好体验，网速飞起来～</string>
     <string name="tip_wallpaper_change">💡 串流小课堂：壁纸API选项可以设置随机壁纸来源的API，也可以是单张图片地址哦</string>
@@ -937,18 +984,28 @@
     <string name="tip_hdr_colors">💡 串流小课堂：调整分辨率可以平衡画质和性能，找到最适合的设置～</string>
     <string name="tip_touch_modes">💡 串流小课堂：游戏菜单中可以切换触控模式，增强式多点触控适合手游，触控板模式适合办公，找到最适合你的操作方式～</string>
     <string name="tip_custom_keys">💡 串流小课堂：可以添加自定义按键组合，比如Ctrl+Shift+Esc快速打开任务管理器，让操作更便捷～</string>
-    <string name="tip_performance_overlay">💡 串流小课堂：单击性能 HUD 能在 迷你 / 标准 / 详细 之间切换，双击切横竖排，长按指标看说明，还能拖着到处跑哦～这都不会用的话，就是杂鱼♡</string>
+    <string name="tip_performance_overlay">💡 串流小课堂：可以在返回菜单中调整性能监控图层和手势操作。</string>
     <string name="title_perf_overlay_style">覆盖层样式</string>
     <string name="perf_overlay_style_mini">迷你</string>
     <string name="perf_overlay_style_standard">标准</string>
     <string name="perf_overlay_style_detailed">详细</string>
     <string name="perf_overlay_style_classic">经典</string>
     <string name="game_menu_perf_overlay_style">覆盖层样式</string>
-    <string name="perf_hud_style_changed">换成「%1$s」了哦，杂鱼～</string>
-    <string name="perf_hud_long_press_hint">长按某个指标能看它的说明哦，杂鱼～</string>
-    <string name="perf_hud_hint">💡 串流小课堂：单击切信息密度，双击切横竖，长按指标看说明，拖动挪位置～记不住的话就是杂鱼喵♡</string>
-    <string name="perf_hud_dock_orientation_hint">停在画面下面哪来的横竖啦，杂鱼～转到横屏再双击♡</string>
-    <string name="tip_performance_overlay_classic">💡 串流小课堂：覆盖层可以拖到任意位置，双击切换横竖布局，点各项指标还有说明～人家这么贴心，杂鱼还不快说谢谢♡</string>
+    <string name="game_menu_perf_metrics">显示指标</string>
+    <string name="game_menu_perf_gestures">手势</string>
+    <string name="game_menu_perf_gestures_full">完整</string>
+    <string name="game_menu_perf_gestures_long_only">仅长按</string>
+    <string name="game_menu_perf_gestures_custom">当前为自定义手势设置</string>
+    <string name="game_menu_perf_moon">月相状态</string>
+    <string name="game_menu_perf_position_reset">恢复默认位置</string>
+    <string name="game_menu_perf_orientation_fixed">当前样式使用固定布局，切换到标准样式后生效。</string>
+    <string name="game_menu_perf_orientation_docked">离开停靠布局后生效。</string>
+    <string name="game_menu_perf_orientation_portrait">竖屏时固定为纵向布局。</string>
+    <string name="perf_hud_style_changed">已切换到「%1$s」。</string>
+    <string name="perf_hud_long_press_hint">长按某个指标可查看说明。</string>
+    <string name="perf_hud_hint">💡 串流小课堂：可以在返回菜单中调整性能监控图层和手势操作。</string>
+    <string name="perf_hud_dock_orientation_hint">离开停靠布局后将应用选择的方向。</string>
+    <string name="tip_performance_overlay_classic">💡 串流小课堂：可以在返回菜单中调整性能监控图层和手势操作。</string>
     <string name="perf_hud_label_one_percent_low" formatted="false">1%L</string>
     <string name="perf_hud_label_latency">延迟</string>
     <string name="perf_hud_label_latency_chain">延迟链（估算）</string>
@@ -964,16 +1021,16 @@
     <string name="perf_hud_label_clock">时间</string>
     <string name="perf_hud_label_fps_history">帧率历史</string>
     <string name="perf_hud_drain_per_hour">%.0f%%/时</string>
-    <string name="perf_hud_mood_warming_up">🌙 热身中，杂鱼等一下下～</string>
-    <string name="perf_hud_mood_smooth">满帧丝滑，杂鱼运气不错嘛♡</string>
+    <string name="perf_hud_mood_warming_up">🌙 正在预热，请稍候。</string>
+    <string name="perf_hud_mood_smooth">满帧运行，画面流畅。</string>
     <string name="perf_hud_mood_full_moon">满月加持，满帧丝滑♡</string>
-    <string name="perf_hud_mood_hot_decode">🥵 解码器烫烫的，杂鱼设备～</string>
-    <string name="perf_hud_mood_lossy">📶 在掉包喵，杂鱼网络～</string>
-    <string name="perf_hud_mood_fps_drop">帧率掉了喵，杂鱼～</string>
-    <string name="perf_hud_mood_laggy">🐢 延迟好高，杂鱼网络～</string>
-    <string name="perf_hud_mood_low_battery">🔋 快没电了，杂鱼快去充电♡</string>
+    <string name="perf_hud_mood_hot_decode">🥵 解码负载较高。</string>
+    <string name="perf_hud_mood_lossy">📶 网络正在丢包。</string>
+    <string name="perf_hud_mood_fps_drop">帧率正在下降。</string>
+    <string name="perf_hud_mood_laggy">🐢 网络延迟较高。</string>
+    <string name="perf_hud_mood_low_battery">🔋 电量较低，请尽快充电。</string>
     <string name="perf_latency_chain_title">⛓️ 延迟链（估算）</string>
-    <string name="perf_latency_chain_content">网络（RTT / 2）：%1$s\n主机处理：%2$s\n解码：%3$s\n渲染：%4$s\n────────\n合计 ≈ %5$s\n\n这是把各段加起来的估算值，可不是实测的“按键到画面”延迟哦，杂鱼别当真～网络段用往返时间的一半近似单程。\n\n🥵 解码 ≥ 15 ms 时出现：降分辨率或换个编码啦。\n🧋 表示主机没回传处理时间，换支持 Ver.V+ 的主机就有了♡</string>
+    <string name="perf_latency_chain_content">网络（RTT / 2）：%1$s\n主机处理：%2$s\n解码：%3$s\n渲染：%4$s\n────────\n合计 ≈ %5$s\n\n这是各阶段之和的估算值，不是实测的“按键到画面”延迟。网络段用往返时间的一半近似单程。\n\n🥵 解码 ≥ 15 ms 时出现：降分辨率或换编码。\n🧋 表示主机没有回传处理时间；支持 Ver.V+ 的主机会填充该值。</string>
     <string name="perf_latency_chain_no_host">🧋 没回传</string>
     <string name="perf_diag_title">🍥 串流体检</string>
     <string name="perf_diag_line_fps">帧率：%1$s / %2$d FPS</string>
@@ -981,26 +1038,26 @@
     <string name="perf_diag_line_rtt">网络 RTT：%1$d ms（±%2$d）</string>
     <string name="perf_diag_line_decode">解码：%1$s</string>
     <string name="perf_diag_line_battery">电量：%1$d%%</string>
-    <string name="perf_diag_tip_fps">帧率没跑满哦，杂鱼～降点分辨率或帧率，再看看主机那边游戏是不是自己在掉帧。</string>
-    <string name="perf_diag_tip_loss">丢包这么多，杂鱼网络～换 5GHz Wi‑Fi 或有线，离路由器近一点，或者把码率降一降。</string>
-    <string name="perf_diag_tip_rtt">延迟慢得像乌龟🐢，杂鱼～别用 2.4GHz 和中继，远程串流挑条近一点的线路。</string>
-    <string name="perf_diag_tip_decode">🥵 解码喘不过气了，杂鱼设备～换 HEVC/AV1 或降分辨率，再把后台应用关掉啦。</string>
-    <string name="perf_diag_tip_battery">🔋 电量见底了，杂鱼还不快投喂充电器♡</string>
-    <string name="perf_diag_all_good">全都正常，杂鱼今天运气不错嘛，安心玩吧 (๑•̀ㅂ•́)و✧</string>
-    <string name="perf_diag_footer">💡 串流小课堂：单击切信息密度，双击切横竖，长按指标看说明～这都记不住就是杂鱼♡</string>
+    <string name="perf_diag_tip_fps">帧率未达到目标。可以降低分辨率或帧率，并检查主机游戏本身是否在掉帧。</string>
+    <string name="perf_diag_tip_loss">丢包较多。请使用 5GHz Wi‑Fi 或有线，靠近路由器，或降低码率。</string>
+    <string name="perf_diag_tip_rtt">🐢 延迟较高。避免使用 2.4GHz 和中继；远程串流建议选择更近的网络线路。</string>
+    <string name="perf_diag_tip_decode">🥵 解码负载较高。可以切换 HEVC/AV1、降低分辨率，并关闭后台应用。</string>
+    <string name="perf_diag_tip_battery">🔋 电量较低，请尽快充电。</string>
+    <string name="perf_diag_all_good">当前状态正常，可以继续游戏。</string>
+    <string name="perf_diag_footer">💡 可在返回菜单中调整性能监控图层和手势操作。</string>
     <string name="perf_diag_moon_button">%1$s 今夜月相</string>
     <string name="perf_hud_fps_row_rx">Rx 接收</string>
     <string name="perf_hud_fps_row_rd">Rd 渲染</string>
     <string name="perf_hud_fps_row_fg">FG 插帧</string>
-    <string name="perf_hud_fps_verdict_ok">Rx 和 Rd 都跑满了，杂鱼这把稳稳的♡</string>
-    <string name="perf_hud_fps_verdict_remote">Rx 就没跑满，是主机或网络那头没送够帧，跟杂鱼的设备没关系哦～</string>
-    <string name="perf_hud_fps_verdict_local">帧都收到了 Rd 却掉了，是这台设备解码渲染跟不上啦，杂鱼设备🥵</string>
-    <string name="perf_hud_fps_verdict_surplus">主机送来的帧比要显示的还多，多出来的会被跳过，画面不受影响，杂鱼放心～</string>
+    <string name="perf_hud_fps_verdict_ok">Rx 和 Rd 都跑满了，本局稳定。</string>
+    <string name="perf_hud_fps_verdict_remote">Rx 未跑满，说明主机或网络没有送够帧，不是当前设备的问题。</string>
+    <string name="perf_hud_fps_verdict_local">帧都已收到但 Rd 下降，说明当前设备解码或渲染跟不上。</string>
+    <string name="perf_hud_fps_verdict_surplus">主机送来的帧多于显示数量，多余帧会被跳过，画面不受影响。</string>
     <string name="perf_hud_fps_info" formatted="false">HUD 上帧率那组就是 Rd、Rx、FG 三项，迷你胶囊和大数字显示的是 Rd，也就是真正画到屏幕上的帧数。\n\n上面几行怎么看：\n• Rx 接收：主机送过来的帧数，正常时是灰的，没送够才变黄变红\n• Rd 渲染：解码后实际显示的帧数\n• FG 插帧：开了插帧增强才出现\n\nRd 颜色（对比目标帧率）：\n• 绿：95% 以上\n• 黄：80–95%\n• 红：不到 80%\n\n💡 串流小课堂：Rx 低找主机和网络，Rx 满但 Rd 低找本机解码～</string>
     <string name="perf_hud_network_latency_info">HUD 上的 RTT 是数据包在主机和设备之间跑一个来回的时间，± 后面是抖动，越小越稳。\n\n颜色：\n• 绿：40 ms 以内\n• 黄：40–80 ms\n• 红：80 ms 以上，心情会变成 🐢\n\n带宽：\n• 详细档和停靠卡片里才显示\n• 是当前视频流的实际传输速率\n\n💡 串流小课堂：延迟链里的网络段按 RTT 的一半估算单程～</string>
     <string name="perf_hud_decode_latency_info">HUD 上的「解码」是本机硬件解码一帧要花的时间。\n\n颜色：\n• 绿：比一帧的时间短（120 FPS 约 8.3 ms）\n• 黄：超过一帧的时间但不到 15 ms，开始拖帧了\n• 红：15 ms 以上，后面还会挂个 🥵\n\n影响因素：\n• 分辨率和编码格式，HEVC 和 AV1 通常更省力\n• 设备发热和后台负载\n\n💡 串流小课堂：解码低于 10 ms 就别折腾它了，去看看帧率和画质吧～</string>
     <string name="perf_hud_host_latency_info">HUD 上的「主机」是主机处理一帧（抓屏加编码）的时间，由主机回传。\n\n参考：\n• 5 ms 以内：主机很轻松\n• 5–10 ms：正常水平\n• 10 ms 以上：主机有点忙，看看游戏或后台程序\n\n🧋 是什么：\n• 主机没回传这项数据时显示，先喝杯奶茶吧\n• 换支持 Ver.V+ 的主机就有了♡</string>
-    <string name="perf_hud_packet_loss_info" formatted="false">HUD 上的「丢包」是最近一段时间网络丢掉的视频包比例。\n\n颜色：\n• 绿：1% 以内\n• 黄：1–5%，偶尔花屏或顿一下\n• 红：5% 以上，心情会变成 📶 在掉包\n\n影响因素：\n• Wi‑Fi 信号和频段，2.4GHz 最容易丢\n• 路由器性能\n• 码率超过网络能扛的上限\n\n💡 串流小课堂：长按月相做一次串流体检，人家会告诉杂鱼该怎么修♡</string>
+    <string name="perf_hud_packet_loss_info" formatted="false">HUD 上的「丢包」是最近一段时间网络丢掉的视频包比例。\n\n颜色：\n• 绿：1% 以内\n• 黄：1–5%，偶尔花屏或顿一下\n• 红：5% 以上，状态会变成 📶 在掉包\n\n影响因素：\n• Wi‑Fi 信号和频段，2.4GHz 最容易丢\n• 路由器性能\n• 码率超过网络上限\n\n💡 长按月相可执行串流体检并查看修复建议。</string>
     <string name="perf_hud_one_percent_low_info" formatted="false">HUD 上的 1%L 是最慢那 1% 帧换算出的帧率，专抓平均帧率看不出的微卡顿。\n\n怎么算：\n• 记录每帧的渲染间隔\n• 取第 99 百分位，也就是最慢的 1%\n• 换算成帧率：1000 ÷ 该间隔\n\n颜色（对比目标帧率）：\n• 绿：85% 以上\n• 黄：65–85%，偶尔顿一下\n• 红：不到 65%，明显卡顿\n\n💡 串流小课堂：平均帧率满了但 1%L 很低，多半是网络抖动或主机偶尔卡了一下～</string>
     <string name="tip_audio_config">💡 串流小课堂：启用Dolby Atmos或DTS:X可以获得更沉浸的音频体验，而此时需要启用系统均衡器来获得最佳效果～</string>
     <string name="tip_external_display">💡 串流小课堂：连接外接显示器时，可以在设置中选择在外接显示器上显示串流画面，大屏游戏更爽～</string>
@@ -1190,8 +1247,8 @@
     <string name="image_download_failed_with_error">图片下载失败: %1$s</string>
     <string name="image_not_loaded_please_retry">图片未加载，请稍后再试</string>
     <string name="image_invalid">图片无效</string>
-    <string name="image_saved_successfully">涩图成功保存到了系统目录(Pictures/vplus)</string>
-    <string name="image_save_failed_with_error">涩图保存失败: %1$s</string>
+    <string name="image_saved_successfully">图片成功保存到：Pictures/vplus</string>
+    <string name="image_save_failed_with_error">图片保存失败：%1$s</string>
     <string name="config_save_failed">配置保存失败</string>
     <string name="scene_config_applied">已应用场景%1$d配置: %2$dx%3$d@%4$dFPS %5$.2fMbps %6$s HDR %7$s</string>
     <string name="scene_not_configured">场景%1$d未配置</string>
@@ -1220,12 +1277,14 @@
 
     <string name="game_menu_toggle_remote_mouse">显示/隐藏远程鼠标</string>
     <string name="toast_remote_mouse_toast">远程鼠标已显示/隐藏。</string>
+    <string name="toast_absolute_mouse_mode_enabled">绝对鼠标模式已开启</string>
+    <string name="toast_relative_mouse_mode_enabled">相对鼠标模式已开启</string>
     <string name="notification_channel_name">串流后台服务</string>
     <string name="notification_channel_desc">当 Moonlight 在后台运行时保持连接活跃</string>
 
     <!-- 输出缓冲区队列大小 -->
     <string name="title_seekbar_output_buffer_queue_limit">解码帧队列</string>
-    <string name="summary_seekbar_output_buffer_queue_limit">控制渲染前可排队的解码帧数上限。较小值可降低延迟但可能导致丢帧，较大值可提升流畅度但会增加延迟。⚠️ 设为1帧可能在部分设备上导致崩溃。默认值：2。</string>
+    <string name="summary_seekbar_output_buffer_queue_limit">「自动」感知串流节奏的细微变化，自适应调校，让画面流畅、操控跟手。\n手动设为 1 帧时，部分设备的画面可能不稳定。</string>
     <string name="suffix_seekbar_output_buffer_queue_limit">帧</string>
 
     <!-- 屏幕组合模式 -->
@@ -1362,8 +1421,6 @@
     <string name="layout_pc_view_cd_0a468">场景3</string>
     <string name="layout_pc_view_cd_94f3b">场景4</string>
     <string name="layout_pc_view_cd_4b18b">场景5</string>
-    <string name="layout_address_list_item_text_12b27">本地网络</string>
-    <string name="layout_address_list_item_cd_30f7d">连接</string>
     <string name="layout_config_item_text_c8ce4">重命名</string>
     <string name="layout_config_item_text_2f4aa">删除</string>
     <string name="layout_custom_dialog_text_c9831">启用王冠</string>
@@ -1425,7 +1482,6 @@
     <string name="layout_item_key_value_text_0952a">分区 1</string>
     <string name="layout_item_key_value_hint_dd44f">分区名称，为空时为键值名</string>
     <string name="layout_item_page_super_menu_text_ce0e8">编辑模式</string>
-    <string name="layout_keyboard_mini_text_3ae7b">返回键盘</string>
     <string name="layout_number_seekbar_text_e12e7">鼠标透传灵敏度</string>
     <string name="layout_page_analog_stick_text_dedb8">类型 : 手柄摇杆</string>
     <string name="layout_page_analog_stick_text_34170">摇杆</string>
@@ -1441,6 +1497,7 @@
     <string name="page_config_section_profile">档案</string>
     <string name="page_config_section_touch">触控</string>
     <string name="page_config_section_feedback">振动反馈</string>
+    <string name="page_config_profile_hint">为本次串流选择一个配置</string>
     <string name="crown_profile_name_title">档案名称</string>
     <string name="crown_profile_name_error">档案名称需为 1-10 个字符</string>
     <string name="layout_page_config_text_9eba2">当前档案</string>
@@ -1497,6 +1554,15 @@
     <string name="layout_page_edit_text_ed364">新增组合键</string>
     <string name="layout_page_edit_text_1483c">新增轮盘按键</string>
     <string name="layout_page_edit_text_bd823">新增组按键</string>
+    <string name="crown_edit_section_canvas">画布</string>
+    <string name="crown_edit_section_buttons">按钮与方向键</string>
+    <string name="crown_edit_section_sticks">摇杆与辅助控件</string>
+    <string name="crown_edit_section_containers">组合与轮盘</string>
+    <string name="crown_edit_done">完成</string>
+    <string name="crown_edit_drag_summary">直接在串流画布上拖动控件</string>
+    <string name="crown_edit_snap_summary">自动吸附到附近边缘和中心线</string>
+    <string name="crown_edit_canvas_hint">提示：在画布上选择控件即可打开属性面板。</string>
+    <string name="crown_edit_toolbar_hint">拖动移动 · 双指缩放 · 对齐吸附跟随网格</string>
     <string name="layout_page_group_button_text_6db87">类型 : 组按键</string>
     <string name="layout_page_group_button_text_b19b4">隐藏按钮 (轮盘使用下)</string>
     <string name="layout_page_group_button_text_f57fc">按住可移动按键</string>
@@ -1562,32 +1628,33 @@
     <string name="apptext_pg_wheel_pad_ea2ce">中心预览文字大小 (%)</string>
 
     <!-- Clean page section headers (auto-extracted from _clean layouts) -->
-    <string name="page_section_basic_info">🕹️ 基本信息</string>
-    <string name="page_section_basic_settings">⚙️ 基础信息</string>
-    <string name="page_section_position_size">📐 位置和尺寸</string>
-    <string name="page_section_outer_ring_style">🎨 外圈样式</string>
-    <string name="page_section_appearance">🎨 外观样式</string>
-    <string name="page_section_color_config">🎨 颜色配置</string>
-    <string name="page_section_style_settings">🎨 样式设置</string>
-    <string name="page_section_border_color">🎨 边框颜色</string>
-    <string name="page_section_appearance_settings">🎨 外观设置</string>
-    <string name="page_section_stick_style">🕹️ 摇杆样式</string>
-    <string name="page_section_operations">🔧 操作</string>
-    <string name="page_section_child_management">🔧 子元素管理</string>
-    <string name="page_section_dpad_config">🎮 方向键配置</string>
-    <string name="page_section_dpad_settings">🎮 方向键设置</string>
-    <string name="page_section_stick_config">🕹️ 摇杆配置</string>
-    <string name="page_section_group_settings">📦 组合设置</string>
-    <string name="page_section_child_settings">👥 子元素设置</string>
-    <string name="page_section_delete_operation">⚠️ 删除操作</string>
-    <string name="page_section_text_settings">✏️ 文字设置</string>
-    <string name="page_section_text_config">✏️ 文本设置</string>
-    <string name="page_section_wheel_basic">🎡 基本设置</string>
-    <string name="page_section_wheel_config">🎯 轮盘设置</string>
+    <string name="page_section_basic_info">基本信息</string>
+    <string name="page_section_basic_settings">基础信息</string>
+    <string name="page_section_position_size">位置和尺寸</string>
+    <string name="page_section_outer_ring_style">外圈样式</string>
+    <string name="page_section_appearance">外观样式</string>
+    <string name="page_section_color_config">颜色配置</string>
+    <string name="page_section_style_settings">样式设置</string>
+    <string name="page_section_border_color">边框颜色</string>
+    <string name="page_section_appearance_settings">外观设置</string>
+    <string name="page_section_stick_style">摇杆样式</string>
+    <string name="page_section_operations">操作</string>
+    <string name="page_section_child_management">子元素管理</string>
+    <string name="page_section_dpad_config">方向键配置</string>
+    <string name="page_section_dpad_settings">方向键设置</string>
+    <string name="page_section_stick_config">摇杆配置</string>
+    <string name="page_section_group_settings">组合设置</string>
+    <string name="page_section_child_settings">子元素设置</string>
+    <string name="page_section_delete_operation">删除操作</string>
+    <string name="page_section_text_settings">文字设置</string>
+    <string name="page_section_text_config">文本设置</string>
+    <string name="page_section_wheel_basic">基本设置</string>
+    <string name="page_section_wheel_config">轮盘设置</string>
     <string name="wheel_alignment_title">对齐方式</string>
     <string name="wheel_alignment_center">分区中线朝上</string>
     <string name="wheel_alignment_edge">分区边线朝上</string>
-    <string name="page_section_key_values">🔑 按键值设置</string>
+    <string name="wheel_trigger_size">触发按钮大小</string>
+    <string name="page_section_key_values">按键值设置</string>
     <string name="page_label_combo_keys">组合按键</string>
     <string name="page_label_coord_x">X 坐标</string>
     <string name="page_label_coord_y">Y 坐标</string>
@@ -1614,6 +1681,8 @@
     <string name="crown_key_guide_short">西瓜键</string>
     <string name="crown_key_back_short">返回</string>
     <string name="crown_key_guide_description">原生手柄 Guide/Home 键（西瓜键）</string>
+    <string name="crown_key_left_stick_description">左摇杆轴</string>
+    <string name="crown_key_right_stick_description">右摇杆轴</string>
     <string name="error_interrupted">操作已中断</string>
     <string name="float_ball_action_lock_screen">锁屏</string>
     <string name="float_ball_action_screenshot">截图</string>
@@ -1820,7 +1889,7 @@
 
     <!-- 王冠配置分享与 Store -->
     <string name="crown_config_action_import_legacy">导入旧版 .mdat</string>
-    <string name="title_crown_store_view">王冠</string>
+    <string name="title_crown_store_view">王冠超市</string>
     <string name="crown_store_tab_store">超市王冠</string>
     <string name="crown_store_tab_mine">我的王冠</string>
     <string name="crown_store_store_summary">来看看大家晒在 GitHub 上的王冠配置，喜欢哪套就带回本地。</string>
@@ -1832,6 +1901,7 @@
     <string name="crown_store_profile_active">当前使用</string>
     <string name="crown_store_legacy_tool_summary">从旧版 .mdat 文件恢复王冠配置。</string>
     <string name="crown_store_action_open">打开</string>
+    <string name="crown_store_action_edit">编辑</string>
     <string name="crown_store_action_import_package">导入分享包</string>
     <string name="crown_store_action_refresh">刷新一下</string>
     <string name="crown_store_search_hint">搜索王冠</string>
@@ -1847,7 +1917,7 @@
     <string name="crown_store_card_author">作者：%1$s</string>
     <string name="crown_store_no_search_results">没有匹配的王冠</string>
     <string name="crown_store_try_another_search">换个配置名、游戏、作者或标签试试。</string>
-    <string name="crown_store_action_import_profile">收下这套</string>
+    <string name="crown_store_action_import_profile">导入配置</string>
     <string name="crown_store_action_report_profile">举报</string>
     <string name="crown_store_action_edit_publish">补充信息并投稿</string>
     <string name="crown_store_action_publish_profile">投稿</string>
@@ -1858,9 +1928,9 @@
     <string name="crown_store_action_back">返回</string>
     <string name="crown_store_empty_state_title">这里还没有王冠</string>
     <string name="crown_store_empty_state_message">等配置被合并进 GitHub Store 后，就会乖乖出现在这里。</string>
-    <string name="crown_store_my_empty_message">还没有本地配置。导入或创建一套王冠配置后，它会显示在这里。</string>
+    <string name="crown_store_my_empty_message">可以在这里导入配置，也可以进入串流，在“王冠 → 切换配置 → 布局”中新建。</string>
     <string name="crown_store_local_tools">本地小工具</string>
-    <string name="crown_store_local_profile_id">本地 ID：%1$s</string>
+    <string name="crown_store_action_use_profile">使用这套配置</string>
     <string name="crown_store_layout_basis">适配：%1$s</string>
     <string name="crown_store_layout_orientation_landscape">横屏</string>
     <string name="crown_store_layout_orientation_portrait">竖屏</string>
@@ -1871,8 +1941,23 @@
     <string name="message_crown_store_layout_mismatch">适配：这套王冠来自 %1$s。当前屏幕是 %2$s，导入后可能要轻轻挪一下按钮。</string>
     <string name="action_crown_store_continue_import">继续导入</string>
     <string name="crown_store_updated_at">最近更新：%1$s</string>
-    <string name="crown_store_action_publish">投稿到王冠 Store</string>
+    <string name="crown_store_detail_ready">可以导入</string>
+    <string name="crown_store_detail_elements">控件构成</string>
+    <string name="crown_store_detail_element_count">%1$d 个控件</string>
+    <string name="crown_store_detail_loading">正在读取布局预览…</string>
+    <string name="crown_store_preview_loading">正在加载预览…</string>
+    <string name="crown_store_preview_failed">预览加载失败</string>
+    <string name="crown_store_preview_retry">重试预览</string>
+    <string name="crown_store_preview_empty">暂无控件</string>
+    <string name="crown_store_detail_compatibility">兼容性</string>
+    <string name="crown_store_detail_compatibility_match">适配当前屏幕</string>
+    <string name="crown_store_detail_compatibility_mismatch">导入后需要微调</string>
+    <string name="crown_store_detail_compatibility_unknown">暂时无法判断适配</string>
+    <string name="crown_store_detail_share_package">分享包</string>
+    <string name="crown_store_detail_share_package_value">Crown 配置包（.crown）</string>
+    <string name="crown_store_action_publish">提交审核</string>
     <string name="crown_store_source_label">王冠 Store：%1$s</string>
+    <string name="label_crown_share_source">来源</string>
     <string name="title_crown_store_publish_metadata">让大家认识这套配置</string>
     <string name="title_crown_store_github_authorization">需要连接 GitHub</string>
     <string name="title_crown_store_publish_success">投稿 PR 已送出</string>
@@ -1910,7 +1995,7 @@
     <string name="message_crown_share_import_preview">准备导入这套王冠：\n名称：%1$s\n作者：%2$s\n游戏：%3$s\n来源：%4$s\n负载版本：%5$d\n按钮/元素：%6$d\n设置项：%7$d\n\n只会写入王冠配置数据，不会碰其它设置。</string>
     <string name="toast_crown_share_export_success">王冠分享包已打好</string>
     <string name="toast_crown_share_export_failed">没能导出王冠分享包</string>
-    <string name="toast_crown_share_import_success">王冠配置已装好</string>
+    <string name="toast_crown_share_import_success">配置已导入，请在我的王冠中打开配置菜单并选择使用</string>
     <string name="toast_crown_share_merge_success">王冠配置已合并好</string>
     <string name="toast_crown_share_import_failed">没能导入王冠分享包</string>
     <string name="toast_crown_share_url_invalid">请输入有效的 HTTP 或 HTTPS 链接</string>
@@ -1919,6 +2004,7 @@
     <string name="toast_crown_store_loading">正在翻找王冠 Store</string>
     <string name="toast_crown_store_empty">王冠 Store 现在还空空的</string>
     <string name="toast_crown_store_failed">没能打开王冠 Store</string>
+    <string name="crown_store_load_error">无法加载配置，请检查网络后重试。</string>
     <string name="toast_crown_store_profile_failed">这套王冠配置导入失败了</string>
     <string name="toast_crown_store_publish_started">正在把王冠配置送去 GitHub</string>
     <string name="toast_crown_store_github_connected">GitHub 已准备好接收王冠投稿</string>
@@ -1996,7 +2082,7 @@
     <string name="wheel_select_group_title">选择一个组按键</string>
     <string name="wheel_new_group_created">新组按键已创建并关联，请进行配置</string>
     <string name="wheel_section_title">分区 %1$d</string>
-    <string name="easytier_panel_title">EasyTier 控制面板</string>
+    <string name="easytier_panel_title">手动组网</string>
     <string name="easytier_status_running">服务正在运行</string>
     <string name="easytier_status_stopped">服务未运行或正在连接</string>
     <string name="easytier_pill_running">运行</string>
@@ -2006,6 +2092,8 @@
     <string name="easytier_refresh_status">刷新状态</string>
     <string name="easytier_service_not_running">服务未运行或正在连接…</string>
     <string name="easytier_refresh_hint">请点击刷新按钮获取最新状态。</string>
+    <string name="easytier_status_waiting">正在等待 EasyTier 网络信息。</string>
+    <string name="easytier_stop_failed">EasyTier 停止失败，请再次点击停止重试。</string>
     <string name="easytier_local_info">本机信息</string>
     <string name="easytier_hostname">主机名：</string>
     <string name="easytier_virtual_ip">虚拟 IP：</string>
@@ -2025,7 +2113,14 @@
     <string name="easytier_vpn_permission_required">需要VPN权限才能启动服务。</string>
     <string name="easytier_status_refreshed">状态已刷新</string>
     <string name="easytier_stopped">EasyTier服务已停止</string>
-    <string name="easytier_config_saved">配置已保存，服务已根据新配置重新初始化。</string>
+    <string name="easytier_config_saved">配置已保存。</string>
+    <string name="easytier_auto_start">打开 Moonlight 时自动启动 ET</string>
+    <string name="easytier_quick_tile">启用 ET 系统磁贴</string>
+    <string name="easytier_tile_name">EasyTier</string>
+    <string name="easytier_tile_needs_consent">请先在 Moonlight 中手动启动一次 ET，并允许 VPN 连接。</string>
+    <string name="easytier_tile_hint">请在系统快捷设置的编辑页添加 EasyTier 磁贴。</string>
+    <string name="easytier_tile_unavailable">系统快捷设置暂不可用，可在 Moonlight 内启停 EasyTier。</string>
+    <string name="easytier_start_failed">EasyTier 启动失败，请检查 ET 配置。</string>
     <string name="easytier_show_advanced_flags">显示高级功能标志</string>
     <string name="easytier_hide_advanced_flags">隐藏高级功能标志</string>
     <string name="easytier_loading">获取中…</string>
@@ -2326,9 +2421,6 @@
     <string name="theme_accent_source">强调色来源</string>
     <string name="theme_accent_pink">品牌粉</string>
     <string name="theme_accent_background">跟随首页背景</string>
-    <string name="theme_icon_style">应用图标</string>
-    <string name="theme_icon_standard">标准</string>
-    <string name="theme_icon_dark">暗黑</string>
     <string name="theme_summary">%1$s · %2$s</string>
     <string name="title_experimental_haptic_protocols">允许实验性触觉协议</string>
     <string name="summary_experimental_haptic_protocols">自动识别手柄。允许尝试已识别但尚未验证的波形协议；未知协议继续使用普通振动。更改后重新串流。</string>
@@ -2423,7 +2515,6 @@
     <string name="float_ball_summary_delay">%1$s 秒后隐藏</string>
     <string name="float_ball_summary_no_hide">始终显示</string>
     <string name="float_ball_summary_custom_position">已拖动定位</string>
-    <string name="float_ball_summary_search">%1$s\n包含：%2$s</string>
     <string name="toast_crown_config_export_failed">无法导出 Crown 配置</string>
     <string name="toast_crown_config_export_success">已导出 Crown 配置</string>
     <string name="toast_crown_config_import_failed">无法读取 Crown 配置</string>
@@ -2482,4 +2573,79 @@
     <string name="host_unlock_still_locked_message">PIN 可能不正确，或锁屏界面当前不是 PIN 输入。要重新设置 PIN 吗？</string>
     <string name="host_unlock_reset_pin">重新设置</string>
     <string name="host_unlock_close">关闭</string>
+    <string name="perf_sheet_previous_page">上一页</string>
+    <string name="perf_sheet_next_page">下一页</string>
+    <string name="perf_sheet_settings">设置</string>
+    <!-- Special key panel: matrix view, reorder, import/share -->
+    <string name="special_key_action_grid">矩阵视图</string>
+    <string name="special_key_action_list">列表视图</string>
+    <string name="special_key_action_add">添加</string>
+    <string name="special_key_action_delete">删除</string>
+    <string name="special_key_action_reorder">排序</string>
+    <string name="special_key_action_done">完成</string>
+    <string name="special_key_action_import">导入</string>
+    <string name="special_key_action_share">分享</string>
+    <string name="special_key_reorder_hint">长按拖动调整顺序；手柄：A 选中，方向键移动，A 放置，B 取消</string>
+    <string name="special_key_reorder_picked_hint">已选中：按 A 放置，B 取消</string>
+    <string name="special_key_empty_hint">暂无特殊按键，点击「添加」创建。</string>
+    <string name="dialog_title_edit_custom_key">编辑特殊按键</string>
+    <string name="dialog_hint_short_label">短标题（可选）</string>
+    <string name="special_key_import_title">导入特殊按键</string>
+    <string name="special_key_import_scan">扫描二维码</string>
+    <string name="special_key_import_gallery">选择二维码图片</string>
+    <string name="special_key_import_paste">粘贴导入文本</string>
+    <string name="special_key_import_paste_hint">在此粘贴导入文本</string>
+    <string name="special_key_import_preview_title">导入预览</string>
+    <string name="special_key_import_preview_count">%1$d 个按键</string>
+    <string name="special_key_import_choose_strategy">选择导入方式…</string>
+    <string name="special_key_import_strategy_title">导入方式</string>
+    <string name="special_key_import_merge">合并</string>
+    <string name="special_key_import_merge_description">保留现有按键，仅追加新按键</string>
+    <string name="special_key_import_update">更新同名项</string>
+    <string name="special_key_import_update_description">更新名称与键码相同的条目</string>
+    <string name="special_key_import_duplicate">新建副本</string>
+    <string name="special_key_import_duplicate_description">以副本导入，允许同名共存</string>
+    <string name="special_key_import_replace">替换全部</string>
+    <string name="special_key_import_replace_description">清空现有按键并导入该分享包，不可撤销</string>
+    <string name="special_key_import_replace_confirm_title">确定替换全部按键？</string>
+    <string name="special_key_import_replace_confirm">替换全部现有特殊按键</string>
+    <string name="special_key_import_success">已导入 %1$d 个按键</string>
+    <string name="special_key_import_invalid">导入内容无效</string>
+    <string name="special_key_import_invalid_empty">导入内容为空</string>
+    <string name="special_key_import_invalid_json">导入内容格式错误</string>
+    <string name="special_key_import_invalid_type">不支持的导入类型</string>
+    <string name="special_key_import_invalid_version">不支持的分享包版本</string>
+    <string name="special_key_import_invalid_count">分享包按键数量超出限制</string>
+    <string name="special_key_import_invalid_name">按键名称为空或过长</string>
+    <string name="special_key_import_invalid_short_label">短标题过长</string>
+    <string name="special_key_import_invalid_keys">每个按键需要 1-8 个键码</string>
+    <string name="special_key_import_invalid_keycode">键码无效</string>
+    <string name="special_key_import_invalid_qr">二维码无效或已损坏</string>
+    <string name="special_key_share_title">分享特殊按键</string>
+    <string name="special_key_share_all">分享全部</string>
+    <string name="special_key_share_selected">分享选中项</string>
+    <string name="special_key_share_qr_title">特殊按键二维码</string>
+    <string name="special_key_share_qr_too_large">内容过长，无法生成二维码，已复制导入文本</string>
+    <string name="special_key_share_image">分享图片</string>
+    <string name="special_key_save_image">保存到相册</string>
+    <string name="special_key_copy_text">复制导入文本</string>
+    <string name="special_key_text_copied">导入文本已复制</string>
+    <string name="special_key_qr_saved">二维码已保存到相册</string>
+    <string name="special_key_qr_save_failed">二维码保存失败</string>
+    <string name="special_key_qr_permission_retry">请授予存储权限后重试</string>
+    <string name="special_key_pack_default_name">特殊按键</string>
+    <!-- Special key panel: selection mode & edit hint -->
+    <string name="special_key_selected_count">已选 %1$d 项</string>
+    <string name="special_key_select_all">全选</string>
+    <string name="special_key_delete_success">已删除 %1$d 个按键</string>
+    <string name="special_key_edit_hint">不修改按键组合时，原有键码保持不变</string>
+    <!-- Special key panel: edit mode -->
+    <string name="special_key_action_edit">编辑</string>
+    <string name="special_key_edit_mode_hint">拖动调整顺序 · 点按编辑 · − 移除</string>
+    <string name="special_key_key_removed">已移除 %1$s</string>
+    <!-- Special key panel: remove badge a11y -->
+    <string name="special_key_remove_badge">移除</string>
+    <!-- Special key panel: import result stats -->
+    <string name="special_key_import_result">新增 %1$d 个，更新 %2$d 个</string>
+    <!-- Special key panel: list edit hint -->
 </resources>

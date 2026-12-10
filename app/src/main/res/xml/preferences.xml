@@ -306,17 +306,10 @@
             android:title="@string/title_smooth_host_video_pacing"
             android:summary="@string/summary_smooth_host_video_pacing"
             android:defaultValue="false" />
-        <com.limelight.preferences.SeekBarPreference
+        <com.limelight.preferences.DecodedFrameQueuePreference
             android:key="seekbar_output_buffer_queue_limit"
-            android:dialogMessage="@string/summary_seekbar_output_buffer_queue_limit"
-            seekbar:min="1"
-            android:max="5"
-            seekbar:step="1"
-            seekbar:keyStep="1"
-            seekbar:divisor="1"
-            android:defaultValue="2"
+            android:defaultValue="0"
             android:summary="@string/summary_seekbar_output_buffer_queue_limit"
-            android:text="@string/suffix_seekbar_output_buffer_queue_limit"
             android:title="@string/title_seekbar_output_buffer_queue_limit" />
         <CheckBoxPreference
             android:key="checkbox_force_mtk_max_operating_rate"
@@ -795,7 +788,7 @@
             android:key="checkbox_touch_keyboard_auto_invoke"
             android:title="@string/title_checkbox_touch_keyboard_auto_invoke"
             android:summary="@string/summary_checkbox_touch_keyboard_auto_invoke"
-            android:defaultValue="true" />
+            android:defaultValue="false" />
         <CheckBoxPreference
             android:key="checkbox_remote_ime_auto_show"
             android:title="@string/title_checkbox_remote_ime_auto_show"
@@ -1058,7 +1051,7 @@
         android:icon="@drawable/ic_enhance"
         android:order="10"
         android:layout="@layout/preference_category_material">
-        <CheckBoxPreference
+        <SwitchPreferenceCompat
             android:defaultValue="false"
             android:key="checkbox_show_onscreen_keyboard"
             android:summary="@string/summary_crown_super_features"
@@ -1067,6 +1060,14 @@
             android:key="crown_config_management"
             android:title="@string/title_crown_config_management"
             android:summary="@string/summary_crown_config_management" />
+        <Preference
+            android:key="crown_store_view"
+            android:title="@string/title_crown_store_view"
+            android:summary="@string/summary_crown_store_view" />
+        <Preference
+            android:key="crown_import_package"
+            android:title="@string/title_crown_import_package"
+            android:summary="@string/summary_crown_import_package" />
     </PreferenceCategory>
     <PreferenceCategory android:title="@string/category_host_settings"
         android:key="category_host_settings"
@@ -1257,7 +1258,7 @@
                     android:summary="@string/summary_float_ball_long_click_action"
                     android:entries="@array/float_ball_action_names"
                     android:entryValues="@array/float_ball_action_values"
-                    android:defaultValue="toggle_visibility" />
+                    android:defaultValue="none" />
             </PreferenceCategory>
         </PreferenceScreen>
         <PreferenceScreen
@@ -1285,6 +1286,10 @@
                 android:key="perf_overlay_display_items"
                 android:title="@string/title_perf_overlay_display_items"
                 android:summary="@string/summary_perf_overlay_display_items"
+                android:dependency="checkbox_enable_perf_overlay"/>
+            <com.limelight.preferences.PerfOverlayGesturePreference
+                android:key="perf_overlay_gesture_mode"
+                android:title="@string/game_menu_perf_gestures"
                 android:dependency="checkbox_enable_perf_overlay"/>
             <ListPreference
                 android:key="list_perf_overlay_clock_format"

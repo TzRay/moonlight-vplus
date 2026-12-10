@@ -235,6 +235,52 @@ class SettingsDetailNavigationTest {
     }
 
     @Test
+    fun languageQueriesPutTheRealLanguageSettingBeforeFuzzyMatches() {
+        val languageKey = "list_languages"
+        val queries = mutableSetOf("english", "English", "language", "英文", "英语", "繁體中文", "日本語",
+            "Sprache", "Langue", "Idioma", "言語", "언어", "שפה", "עברית", "Francais", "Future language")
+        settings.withFragment { fragment ->
+            val language = requireNotNull(fragment.findPreference<androidx.preference.ListPreference>(languageKey))
+            val labels = language.entries.map { it.toString() }
+            val values = language.entryValues.map { it.toString() }
+            for ((tag, label) in values.zip(labels)) {
+                if (tag == "default") continue
+                queries.add(label)
+                val config = Configuration().apply { setLocale(java.util.Locale.forLanguageTag(tag)) }
+                queries.add(language.context.createConfigurationContext(config).getString(com.limelight.R.string.title_language_list))
+            }
+            language.entries = (labels + "Future language").toTypedArray()
+            language.entryValues = (values + "future").toTypedArray()
+            val basic = requireNotNull(fragment.findPreference<PreferenceGroup>("category_basic_settings"))
+            repeat(35) { index ->
+                basic.addPreference(Preference(basic.context).apply {
+                    key = "fuzzy_match_$index"
+                    title = "English language option $index"
+                    isPersistent = false
+                })
+            }
+        }
+        settings.search("language option")
+        assertEquals(35, settings.adapterKeys().count { it?.startsWith("fuzzy_match_") == true })
+        val lastMatch = settings.adapterKeys().indexOf("fuzzy_match_34")
+        settings.withActivity { activity ->
+            val list = activity.findViewById<androidx.recyclerview.widget.RecyclerView>(androidx.preference.R.id.recycler_view)
+            (list.layoutManager as androidx.recyclerview.widget.LinearLayoutManager).scrollToPositionWithOffset(lastMatch, 0)
+        }
+        assertTrue(settings.viewport().firstKey?.startsWith("fuzzy_match_") == true)
+        settings.search("english")
+        assertEquals("Exact query must reveal the language row in the viewport",
+            "category_ui_settings", settings.viewport().firstKey)
+        for (query in queries) {
+            settings.search(query)
+            val firstSetting = settings.adapterItems().firstOrNull { it !is PreferenceGroup }
+            assertEquals("First setting for '$query'", languageKey, firstSetting?.key)
+        }
+        settings.search("")
+        assertEquals("category_basic_settings", settings.adapterKeys().first())
+    }
+
+    @Test
     fun searchingADeepSettingFocusesItAndEscapeReturnsToTheOriginalQueryWithoutOpeningADialog() {
         var query = ""
         settings.withFragment { fragment ->
@@ -242,9 +288,9 @@ class SettingsDetailNavigationTest {
         }
         settings.search(query)
         val searchKeys = settings.adapterKeys()
-        assertTrue("The feature entry must match its deep setting", INPUT_SCREEN_KEY in searchKeys)
-        assertFalse("Search must keep deep settings within their feature", ESC_MENU_KEY in searchKeys)
-        settings.focusPreference(INPUT_SCREEN_KEY)
+        val resultKey = searchResultKey(INPUT_SCREEN_KEY, ESC_MENU_KEY)
+        assertTrue("Search must show a result for the matching deep setting", resultKey in searchKeys)
+        settings.focusPreference(resultKey)
         settings.press(KeyEvent.KEYCODE_BUTTON_A)
 
         settings.awaitScreen(INPUT_SCREEN_KEY)
@@ -253,10 +299,39 @@ class SettingsDetailNavigationTest {
 
         // If search opened a dialog automatically, Escape would only close that dialog.
         settings.awaitScreen(null)
-        settings.assertFocusedPreference(INPUT_SCREEN_KEY)
+        settings.assertFocusedPreference(resultKey)
         assertEquals(query, settings.query())
         assertEquals(searchKeys, settings.adapterKeys())
     }
+
+    @Test
+    fun multipleDeepSearchResultsOpenTheirOwnSettingsAndClearRestoresTheMainList() {
+        val targetKeys = listOf("checkbox_enable_start_key_menu", "checkbox_multi_controller")
+        val mainKeys = settings.adapterKeys()
+        settings.search("checkbox_")
+        val searchKeys = settings.adapterKeys()
+        val resultKeys = targetKeys.map { searchResultKey(GAMEPAD_SCREEN_KEY, it) }
+        resultKeys.forEach { key ->
+            assertEquals("Each matching setting must have its own result", 1, searchKeys.count { it == key })
+        }
+        targetKeys.zip(resultKeys).forEach { (targetKey, resultKey) ->
+            settings.focusPreference(resultKey)
+            settings.press(KeyEvent.KEYCODE_BUTTON_A)
+            settings.awaitScreen(GAMEPAD_SCREEN_KEY)
+            settings.assertFocusedPreference(targetKey)
+            settings.press(KeyEvent.KEYCODE_BUTTON_B)
+            settings.awaitScreen(null)
+            settings.assertFocusedPreference(resultKey)
+            assertEquals("checkbox_", settings.query())
+            assertEquals(searchKeys, settings.adapterKeys())
+        }
+
+        settings.search("")
+        assertEquals("Clearing the query must restore the original list", mainKeys, settings.adapterKeys())
+    }
+
+    private fun searchResultKey(screenKey: String, targetKey: String) =
+        "settings.search.result.$screenKey.$targetKey"
 
     @Test
     fun rotationThemeChangeAndRecreationKeepTheActiveFeatureAndItsReturnDestination() {

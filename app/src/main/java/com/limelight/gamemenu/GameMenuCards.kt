@@ -98,6 +98,9 @@ internal fun GameMenuCards(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(GameMenuDimens.tight)
     ) {
+        if (state.visibleCards.bitrate) {
+            BitrateCard(state.bitrate, callbacks, onSliderGesture, callbacks.onEditCards)
+        }
         if (state.visibleCards.display) {
             DisplayStatusCard(
                 state = state.bitrate,
@@ -105,9 +108,6 @@ internal fun GameMenuCards(
                 onConfigure = callbacks.onEditCards,
                 onSliderGesture = onSliderGesture
             )
-        }
-        if (state.visibleCards.bitrate) {
-            BitrateCard(state.bitrate, callbacks, onSliderGesture, callbacks.onEditCards)
         }
         if (state.visibleCards.audioHaptics) {
             AudioHapticsCard(
@@ -893,6 +893,18 @@ internal fun BitrateCard(
         },
         onLongClick = onConfigure
     ) {
+        state.profileLabel?.let { label ->
+            Text(
+                text = stringResource(R.string.game_menu_bitrate_profile, label),
+                color = secondary,
+                fontSize = 10.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .padding(start = GameMenuDimens.compact, bottom = GameMenuDimens.tight)
+                    .testTag("bitrateProfile")
+            )
+        }
         FlowRow(
             modifier = Modifier
                 .fillMaxWidth()

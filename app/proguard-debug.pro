@@ -13,6 +13,19 @@
 -keep class com.limelight.utils.AboutDialogLauncher$DialogSnapshot { *; }
 
 # Instrumentation invokes these target-APK symbols after the debug APK is minified.
+# DesktopTouchpadScrollTest records the packets produced by the real Game input listener.
+-keep class com.limelight.nvstream.NvConnection {
+    public <init>(android.content.Context,com.limelight.nvstream.http.ComputerDetails$AddressTuple,int,java.lang.String,java.lang.String,com.limelight.nvstream.StreamConfiguration,com.limelight.nvstream.http.LimelightCryptoProvider,java.security.cert.X509Certificate,android.view.Display,java.lang.String,boolean,boolean,boolean,boolean);
+    public void sendMouseHighResScroll(short);
+    public void sendMouseHighResHScroll(short);
+    public void sendMousePosition(short,short,short,short);
+}
+-keepclassmembers class com.limelight.Game {
+    public void setControllerManager(com.limelight.binding.input.advance_setting.ControllerManager);
+}
+-keepclassmembers class com.limelight.R$style {
+    public static int StreamTheme;
+}
 -keepclassmembers class com.limelight.binding.input.advance_setting.sqlite.SuperConfigDatabaseHelper {
     public java.lang.Object queryElementAttribute(long, long, java.lang.String);
 }
@@ -22,6 +35,18 @@
 -keep class com.limelight.gamemenu.TouchPointerSensitivity** { *; }
 -keep class com.limelight.gamemenu.TouchPointerPreset** { *; }
 -keep class com.limelight.gamemenu.GameMenuCardsKt { *; }
+# Performance-overlay tests invoke menu composables and HUD models across APKs.
+-keep class com.limelight.gamemenu.GameMenuOptionsKt { *; }
+-keep class com.limelight.PerfOverlayAnchor { *; }
+-keep class com.limelight.gamemenu.GameMenuKt {
+    public static int performanceAnchorLabel(com.limelight.PerfOverlayAnchor);
+}
+-keep class com.limelight.gamemenu.SegmentedFocusTargets { *; }
+-keep class com.limelight.gamemenu.GameMenu$MenuOption { *; }
+-keep class com.limelight.gamemenu.GameMenu$SegmentOption { *; }
+-keep class com.limelight.gamemenu.GameMenu$InlineControl** { *; }
+-keep class com.limelight.PerformanceOverlayManager { *; }
+-keep class com.limelight.perfhud.** { *; }
 # USB panel instrumentation renders state and exercises controller navigation.
 -keep class com.limelight.UsbDevicePanelKt { *; }
 -keep class com.limelight.UsbPanelDevice { *; }
@@ -121,11 +146,16 @@
     public void setResolutionScale(int);
     public boolean getShowAudioHapticsCard();
     public int getPerfOverlayBgOpacity();
+    public com.limelight.preferences.PreferenceConfiguration$PerfOverlayOrientation getPerfOverlayOrientation();
+    public void setPerfOverlayOrientation(com.limelight.preferences.PreferenceConfiguration$PerfOverlayOrientation);
+    public boolean writePreferences(...);
 }
 -keepclassmembers class com.limelight.preferences.PreferenceConfiguration$Companion {
     public int getDefaultBitrate(java.lang.String, java.lang.String);
     public com.limelight.preferences.PreferenceConfiguration readPreferences(android.content.Context, android.view.Display);
+    public com.limelight.preferences.PreferenceConfiguration readPreferences(android.content.Context);
 }
+-keep class com.limelight.preferences.PreferenceConfiguration$PerfOverlayOrientation { *; }
 
 # Feature-page navigation is exercised by instrumentation after R8.
 -keep class com.limelight.preferences.StreamSettings$SettingsFragment {
@@ -147,4 +177,9 @@
     public int getTotalImported();
     public int getCrownProfilesFailed();
     public int getPairingItemsFailed();
+}
+
+# Device picker instrumentation resolves layout ids on the minified target APK.
+-keepclassmembers class com.limelight.R$id {
+    int device_keyboard_scroll;
 }

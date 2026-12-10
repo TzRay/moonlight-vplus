@@ -29,7 +29,21 @@ import kotlin.math.sqrt
 private fun SharedPreferences.getBooleanOrNull(key: String): Boolean? =
     if (contains(key)) getBoolean(key, false) else null
 
-class PreferenceConfiguration {
+internal enum class ExternalMouseMode {
+    OTHER_PRESET, SYSTEM_POINTER, RELATIVE_CAPTURE;
+
+    companion object {
+        fun resolve(externalMouseSelected: Boolean, desktopModeSupported: Boolean, desktopModeEnabled: Boolean) = when {
+            !externalMouseSelected -> OTHER_PRESET
+            // Preserve the native pointer on devices which don't expose the switch.
+            desktopModeEnabled || !desktopModeSupported -> SYSTEM_POINTER
+            else -> RELATIVE_CAPTURE
+        }
+    }
+}
+
+class PreferenceConfiguration internal constructor(val supportsDesktopMouseMode: Boolean) {
+    constructor() : this(false)
 
     internal fun refreshControllerMotionPreferencesFrom(latest: PreferenceConfiguration) {
         gamepadMotionSensors = latest.gamepadMotionSensors
@@ -108,6 +122,10 @@ class PreferenceConfiguration {
     var fps = 0
     var resolutionScale = 0
     var bitrate = 0
+    var enableMeteredBitrate = false
+    var meteredBitrate = 0
+    /** Runtime-only key used by an active stream when it persists display changes. */
+    var bitratePreferenceKey: String = BITRATE_PREF_STRING
     var fecPercentage = -2
     var interleaveVideoFec = false
     var enableAdaptiveBitrate = false
@@ -203,8 +221,8 @@ class PreferenceConfiguration {
      */
     var screenDs5TouchpadZoneRect = TouchpadZoneGeometry.DEFAULT_ZONE_RECT
     /** Ask the host to auto-invoke its touch keyboard when a text field gains focus (Sunshine extension). */
-    var touchKeyboardAutoInvoke = true
-    /** Auto-open the local IME on API 33+ when the host reports a trusted editable activation. */
+    var touchKeyboardAutoInvoke = false
+    /** Auto-open the local IME on API 30+ when the host reports a trusted editable activation. */
     var remoteImeAutoShow = true
     var audioConfiguration: MoonBridge.AudioConfiguration = MoonBridge.AUDIO_CONFIGURATION_STEREO
     /** Negotiated audio codec preference — see [MoonBridge.AUDIO_CODEC_OPUS] etc. */
@@ -221,6 +239,10 @@ class PreferenceConfiguration {
     var enableStreamDiagnostics = false
     var smoothHostVideoPacing = false
     var absoluteMouseMode = false
+    internal val externalMouseMode: ExternalMouseMode
+        get() = ExternalMouseMode.resolve(enableNativeMousePointer, supportsDesktopMouseMode, absoluteMouseMode)
+    internal val usesSystemMousePointer: Boolean
+        get() = externalMouseMode == ExternalMouseMode.SYSTEM_POINTER
     var mouseAxisCorrection = MouseAxisCorrection.OFF
     var enableNativeMousePointer = false
     var enableAudioFx = false
@@ -339,11 +361,18 @@ class PreferenceConfiguration {
             } else {
                 "${width}x${height}"
             }
+            val persistedMeteredBitrate = if (meteredBitrate > 0) {
+                meteredBitrate
+            } else {
+                getDefaultMeteredBitrate(bitrate)
+            }
 
             val editor = prefs.edit()
                 .putString(RESOLUTION_PREF_STRING, resolutionPreference)
                 .putString(FPS_PREF_STRING, fps.toString())
-                .putInt(BITRATE_PREF_STRING, bitrate)
+                .putInt(bitratePreferenceKey, bitrate)
+                .putBoolean(ENABLE_METERED_BITRATE_PREF_STRING, enableMeteredBitrate)
+                .putInt(METERED_BITRATE_PREF_STRING, persistedMeteredBitrate)
                 .putString(VIDEO_FORMAT_PREF_STRING, getVideoFormatPreferenceString(videoFormat))
                 .putString(DECODER_INPUT_BUFFER_MODE_PREF_STRING, decoderInputBufferMode.preferenceValue)
                 .putBoolean(ENABLE_HDR_PREF_STRING, enableHdr)
@@ -463,7 +492,11 @@ class PreferenceConfiguration {
      * Persist the display settings owned by the in-game bitrate card.
      * These keys match the settings page, and unrelated preferences stay untouched.
      */
-    fun writeDisplayPreferences(context: Context, synchronous: Boolean = false): Boolean {
+    fun writeDisplayPreferences(
+        context: Context,
+        synchronous: Boolean = false,
+        bitratePreferenceKey: String? = null
+    ): Boolean {
         val prefs = PreferenceManager.getDefaultSharedPreferences(context) ?: return false
         return try {
             val editor = prefs.edit()
@@ -474,6 +507,7 @@ class PreferenceConfiguration {
                 reverseResolution = reverseResolution,
                 fps = fps,
                 bitrate = bitrate,
+                bitratePreferenceKey = bitratePreferenceKey ?: this.bitratePreferenceKey,
                 adaptiveBitrate = enableAdaptiveBitrate,
                 abrMode = abrMode,
                 screenCombinationMode = screenCombinationMode
@@ -517,7 +551,10 @@ class PreferenceConfiguration {
      * Persist only the quality/display settings that PcView scene presets own.
      * This keeps scene switching from rewriting unrelated input, audio, or UI prefs.
      */
-    fun writeScenePreferences(context: Context): Boolean {
+    fun writeScenePreferences(
+        context: Context,
+        bitratePreferenceKey: String = BITRATE_PREF_STRING,
+    ): Boolean {
         val prefs = PreferenceManager.getDefaultSharedPreferences(context) ?: return false
 
         return try {
@@ -527,7 +564,7 @@ class PreferenceConfiguration {
                     if (isNativeResolution) RES_NATIVE else "${width}x${height}"
                 )
                 .putString(FPS_PREF_STRING, fps.toString())
-                .putInt(BITRATE_PREF_STRING, bitrate)
+                .putInt(bitratePreferenceKey, bitrate)
                 .putBoolean(ADAPTIVE_BITRATE_PREF_STRING, enableAdaptiveBitrate)
                 .putString(ABR_MODE_PREF_STRING, abrMode)
                 .putString(VIDEO_FORMAT_PREF_STRING, getVideoFormatPreferenceString(videoFormat))
@@ -565,13 +602,16 @@ class PreferenceConfiguration {
     }
 
     fun copy(): PreferenceConfiguration {
-        val copy = PreferenceConfiguration()
+        val copy = PreferenceConfiguration(supportsDesktopMouseMode)
         copy.width = this.width
         copy.height = this.height
         copy.isNativeResolution = this.isNativeResolution
         copy.isCustomResolution = this.isCustomResolution
         copy.fps = this.fps
         copy.bitrate = this.bitrate
+        copy.enableMeteredBitrate = this.enableMeteredBitrate
+        copy.meteredBitrate = this.meteredBitrate
+        copy.bitratePreferenceKey = this.bitratePreferenceKey
         copy.fecPercentage = this.fecPercentage
         copy.interleaveVideoFec = this.interleaveVideoFec
         copy.enableAdaptiveBitrate = this.enableAdaptiveBitrate
@@ -629,6 +669,7 @@ class PreferenceConfiguration {
         copy.escMenuKey = this.escMenuKey
         copy.enableStartKeyMenu = this.enableStartKeyMenu
         copy.enableNativeMousePointer = this.enableNativeMousePointer
+        copy.absoluteMouseMode = absoluteMouseMode
         copy.mouseAxisCorrection = this.mouseAxisCorrection
         copy.forceMtkMaxOperatingRate = this.forceMtkMaxOperatingRate
         copy.hevcLowLatencyMode = this.hevcLowLatencyMode
@@ -673,6 +714,8 @@ class PreferenceConfiguration {
         private const val BITRATE_PREF_OLD_STRING = "seekbar_bitrate"
         const val ADAPTIVE_BITRATE_PREF_STRING = "checkbox_adaptive_bitrate"
         const val ABR_MODE_PREF_STRING = "list_abr_mode"
+        const val ENABLE_METERED_BITRATE_PREF_STRING = "checkbox_enable_metered_bitrate"
+        const val METERED_BITRATE_PREF_STRING = "seekbar_metered_bitrate_kbps"
         private const val STRETCH_PREF_STRING = "checkbox_stretch_video"
         private const val SOPS_PREF_STRING = "checkbox_enable_sops"
         private const val DISABLE_TOASTS_PREF_STRING = "checkbox_disable_warnings"
@@ -738,7 +781,12 @@ class PreferenceConfiguration {
         const val VIDEO_RECEIVE_AVOID_CPU0_STRING = "checkbox_video_receive_avoid_cpu0"
         const val ENABLE_STREAM_DIAGNOSTICS_STRING = "checkbox_enable_stream_diagnostics"
         const val SMOOTH_HOST_VIDEO_PACING_STRING = "checkbox_smooth_host_video_pacing"
-        private const val ABSOLUTE_MOUSE_MODE_PREF_STRING = "checkbox_absolute_mouse_mode"
+        internal const val ABSOLUTE_MOUSE_MODE_PREF_STRING = "checkbox_absolute_mouse_mode"
+        internal fun readAbsoluteMouseMode(prefs: SharedPreferences): Boolean =
+            prefs.getBoolean(ABSOLUTE_MOUSE_MODE_PREF_STRING, DEFAULT_ABSOLUTE_MOUSE_MODE)
+        internal fun supportsDesktopMouseMode(context: Context): Boolean =
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                !context.packageManager.hasSystemFeature("com.nvidia.feature.shield")
         private const val MOUSE_AXIS_CORRECTION_PREF_STRING = "list_mouse_axis_correction"
         // Card visibility preferences
         private const val SHOW_BITRATE_CARD_PREF_STRING = "checkbox_show_bitrate_card"
@@ -850,6 +898,8 @@ class PreferenceConfiguration {
         const val FPS_PREF_STRING = "list_fps"
         const val BITRATE_PREF_STRING = "seekbar_bitrate_kbps"
         const val AUTO_ADJUST_BITRATE_PREF_STRING = "auto_adjust_bitrate"
+        private const val MIN_BITRATE_KBPS = 500
+        private const val MAX_BITRATE_KBPS = 800000
         val DISPLAY_PREFERENCE_KEYS = setOf(
             RESOLUTION_PREF_STRING,
             FPS_PREF_STRING,
@@ -1051,7 +1101,7 @@ class PreferenceConfiguration {
         // 悬浮球交互监听器默认值
         private const val DEFAULT_FLOAT_BALL_SINGLE_CLICK_ACTION = "open_keyboard" // 单击打开键盘
         private const val DEFAULT_FLOAT_BALL_DOUBLE_CLICK_ACTION = "open_menu" // 双击打开菜单
-        private const val DEFAULT_FLOAT_BALL_LONG_CLICK_ACTION = "toggle_visibility" // 长按切换可见性
+        private const val DEFAULT_FLOAT_BALL_LONG_CLICK_ACTION = "none" // 长按默认无操作
         private const val DEFAULT_FLOAT_BALL_SWIPE_UP_ACTION = "none" // 向上滑动无操作
         private const val DEFAULT_FLOAT_BALL_SWIPE_DOWN_ACTION = "none" // 向下滑动无操作
         private const val DEFAULT_FLOAT_BALL_SWIPE_LEFT_ACTION = "none" // 向左滑动无操作
@@ -1061,7 +1111,7 @@ class PreferenceConfiguration {
         private const val DEFAULT_CONTROL_ONLY = false
 
         // 输出缓冲区队列大小默认值
-        private const val DEFAULT_OUTPUT_BUFFER_QUEUE_LIMIT = 2
+        private const val DEFAULT_OUTPUT_BUFFER_QUEUE_LIMIT = 0 // Automatic; stored 1..5 are fixed limits.
 
         private const val DEFAULT_ENABLE_DOUBLE_CLICK_DRAG = false
         private const val DEFAULT_DOUBLE_TAP_TIME_THRESHOLD = 125 // 默认125ms
@@ -1280,6 +1330,10 @@ class PreferenceConfiguration {
             )
         }
 
+        fun getDefaultMeteredBitrate(normalBitrate: Int): Int {
+            return (normalBitrate / 2).coerceIn(MIN_BITRATE_KBPS, MAX_BITRATE_KBPS)
+        }
+
         private fun getVideoFormatValue(context: Context): FormatOption {
             val prefs = PreferenceManager.getDefaultSharedPreferences(context)
             return when (prefs.getString(VIDEO_FORMAT_PREF_STRING, VIDEO_FORMAT_AUTO)) {
@@ -1415,6 +1469,8 @@ class PreferenceConfiguration {
             FLOAT_BALL_SWIPE_LEFT_ACTION_PREF_STRING,
             FLOAT_BALL_SWIPE_RIGHT_ACTION_PREF_STRING,
             AUTO_ADJUST_BITRATE_PREF_STRING,
+            ENABLE_METERED_BITRATE_PREF_STRING,
+            METERED_BITRATE_PREF_STRING,
             UNLOCK_FPS_STRING,
             SHOW_LOW_RESOLUTION_PRESETS_PREF_STRING
         )
@@ -1425,6 +1481,8 @@ class PreferenceConfiguration {
             prefs.edit()
                 .remove(BITRATE_PREF_STRING)
                 .remove(BITRATE_PREF_OLD_STRING)
+                .remove(ENABLE_METERED_BITRATE_PREF_STRING)
+                .remove(METERED_BITRATE_PREF_STRING)
                 .remove(HOST_SCALE_PREF_STRING)
                 .remove(LEGACY_RES_FPS_PREF_STRING)
                 .remove(RESOLUTION_PREF_STRING)
@@ -1475,7 +1533,7 @@ class PreferenceConfiguration {
         @JvmStatic
         fun readPreferences(context: Context, nativeDisplay: Display?): PreferenceConfiguration {
             val prefs = PreferenceManager.getDefaultSharedPreferences(context)
-            val config = PreferenceConfiguration()
+            val config = PreferenceConfiguration(supportsDesktopMouseMode(context))
 
             // Migrate legacy preferences to the new locations
             if (prefs.contains(LEGACY_ENABLE_51_SURROUND_PREF_STRING)) {
@@ -1570,6 +1628,11 @@ class PreferenceConfiguration {
             if (config.bitrate == 0) {
                 config.bitrate = getDefaultBitrate(context)
             }
+            config.enableMeteredBitrate = prefs.getBoolean(ENABLE_METERED_BITRATE_PREF_STRING, false)
+            config.meteredBitrate = prefs.getInt(
+                METERED_BITRATE_PREF_STRING,
+                getDefaultMeteredBitrate(config.bitrate)
+            ).coerceIn(MIN_BITRATE_KBPS, MAX_BITRATE_KBPS)
 
             config.interleaveVideoFec = prefs.getBoolean("checkbox_interleave_video_fec", false)
             config.fecPercentage = when (prefs.getString("list_fec_mode", "host")) {
@@ -1814,7 +1877,7 @@ class PreferenceConfiguration {
                 SCREEN_DS5_TOUCHPAD_ZONE_RECT_PREF_STRING,
                 TouchpadZoneGeometry.DEFAULT_ZONE_RECT
             ) ?: TouchpadZoneGeometry.DEFAULT_ZONE_RECT
-            config.touchKeyboardAutoInvoke = prefs.getBoolean(TOUCH_KEYBOARD_AUTO_INVOKE_PREF_STRING, true)
+            config.touchKeyboardAutoInvoke = prefs.getBoolean(TOUCH_KEYBOARD_AUTO_INVOKE_PREF_STRING, false)
             config.remoteImeAutoShow = prefs.getBoolean(REMOTE_IME_AUTO_SHOW_PREF_STRING, true)
             config.enableLatencyToast = prefs.getBoolean(LATENCY_TOAST_PREF_STRING, DEFAULT_LATENCY_TOAST)
             config.enableStun = prefs.getBoolean(ENABLE_STUN_PREF_STRING, DEFAULT_ENABLE_STUN)
@@ -1828,7 +1891,7 @@ class PreferenceConfiguration {
 
             config.lockScreenAfterDisconnect = prefs.getBoolean(LOCK_SCREEN_AFTER_DISCONNECT_PREF_STRING, DEFAULT_LATENCY_TOAST)
             config.swapQuitAndDisconnect = prefs.getBoolean(SWAP_QUIT_AND_DISCONNECT_PERF_STRING, DEFAULT_LATENCY_TOAST)
-            config.absoluteMouseMode = prefs.getBoolean(ABSOLUTE_MOUSE_MODE_PREF_STRING, DEFAULT_ABSOLUTE_MOUSE_MODE)
+            config.absoluteMouseMode = readAbsoluteMouseMode(prefs)
             config.mouseAxisCorrection = MouseAxisCorrection.fromPreferenceValue(
                 prefs.getString(
                     MOUSE_AXIS_CORRECTION_PREF_STRING,
@@ -1926,13 +1989,7 @@ class PreferenceConfiguration {
             config.controlOnly = prefs.getBoolean(CONTROL_ONLY_PREF_STRING, DEFAULT_CONTROL_ONLY)
 
             // 读取输出缓冲区队列大小设置
-            config.outputBufferQueueLimit = prefs.getInt(OUTPUT_BUFFER_QUEUE_LIMIT_PREF_STRING, DEFAULT_OUTPUT_BUFFER_QUEUE_LIMIT)
-            // 确保值在合理范围内 (1-5)
-            if (config.outputBufferQueueLimit < 1) {
-                config.outputBufferQueueLimit = 1
-            } else if (config.outputBufferQueueLimit > 5) {
-                config.outputBufferQueueLimit = 5
-            }
+            config.outputBufferQueueLimit = prefs.getInt(OUTPUT_BUFFER_QUEUE_LIMIT_PREF_STRING, DEFAULT_OUTPUT_BUFFER_QUEUE_LIMIT).coerceIn(0, 5)
 
             config.reverseResolution = prefs.getBoolean(REVERSE_RESOLUTION_PREF_STRING, DEFAULT_REVERSE_RESOLUTION)
             config.rotableScreen = prefs.getBoolean(ROTABLE_SCREEN_PREF_STRING, DEFAULT_ROTABLE_SCREEN)

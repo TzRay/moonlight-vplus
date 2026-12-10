@@ -93,6 +93,8 @@ import com.limelight.nvstream.http.AdaptiveBitrateService
 import com.limelight.ExternalDisplayManager
 import com.limelight.TargetDisplayResolver
 import com.limelight.binding.input.InputDeviceSensorPolicy
+import com.limelight.binding.input.advance_setting.config.PageConfigController
+import com.limelight.binding.input.advance_setting.sqlite.SuperConfigDatabaseHelper
 import com.limelight.binding.audio.MicrophoneButtonPreferences
 import com.limelight.binding.audio.MicrophoneButtonPositionStore
 import com.limelight.ui.FloatBallPositionStore
@@ -320,6 +322,7 @@ class StreamSettings : ThemedAppCompatActivity() {
                 menuToggleView?.visibility = View.GONE
                 // 焦点目标和可见性必须同源，否则重建后列表“向上”会指向隐藏的控件
                 searchBarExpanded = true
+                updateSearchListInset()
             }
         }
 
@@ -368,7 +371,7 @@ class StreamSettings : ThemedAppCompatActivity() {
 
             preferenceContainer.setPadding(
                 initialPaddingLeft,
-                initialPaddingTop,
+                initialPaddingTop + searchListInset(),
                 initialPaddingRight + if (isLandscape) safeRight else 0,
                 initialPaddingBottom + if (isLandscape) safeBottom else 0
             )
@@ -570,6 +573,7 @@ class StreamSettings : ThemedAppCompatActivity() {
 
     private fun showSearchBar(enterInput: Boolean = false) {
         searchBarExpanded = true
+        updateSearchListInset()
         fadeOut(searchToggle)
         fadeOut(menuToggleView)
         fadeIn(searchBar)
@@ -612,6 +616,7 @@ class StreamSettings : ThemedAppCompatActivity() {
     private fun hideSearchBar() {
         val focusInsideBar = searchBar?.hasFocus() == true
         searchBarExpanded = false
+        updateSearchListInset()
         // 收起时无条件复位输入态，不依赖输入框的 onFocusChange 回调
         searchInput?.clearFocus()
         searchBar?.clearFocus()
@@ -621,6 +626,17 @@ class StreamSettings : ThemedAppCompatActivity() {
         fadeIn(menuToggleView)
         updateSearchFocusRoutes()
         if (focusInsideBar) searchToggle?.requestFocus()
+    }
+
+    /** The portrait search bar overlays the list; reserve its height only while expanded. */
+    private fun searchListInset(): Int = if (searchToggle != null && searchBarExpanded) {
+        (searchBar?.layoutParams?.height ?: 0).coerceAtLeast(0) + dpToPx(8)
+    } else 0
+
+    private fun updateSearchListInset() {
+        val insetSource = findViewById<View>(R.id.drawer_layout)
+            ?: findViewById(R.id.settings_layout_root)
+        insetSource?.let(ViewCompat::requestApplyInsets)
     }
 
     /** 收起时焦点目标是搜索按钮，展开（或横屏常驻）时是搜索栏本身。 */
@@ -1214,6 +1230,7 @@ class StreamSettings : ThemedAppCompatActivity() {
             private const val FLOAT_BALL_SCREEN_KEY = "settings_float_ball"
             private const val DETAIL_SCREEN = "settings.detail.screen"
             private const val DETAIL_FOCUS = "settings.detail.focus"
+            private const val SEARCH_RETURN_FOCUS = "settings.search.return.focus"
             private const val DETAIL_HARDWARE = "settings.detail.hardware"
             private const val MAIN_LIST_STATE = "settings.main.listState"
             private const val DIALOG_RETURN_KEY = "settings.dialog.returnKey"
@@ -1252,6 +1269,7 @@ class StreamSettings : ThemedAppCompatActivity() {
         private var mainListPadding: IntArray? = null
         private var detailHardwareInput = false
         private var pendingNavigationFocusKey: String? = null
+        private var searchReturnPreferenceKey: String? = null
         private var navigationGeneration = 0
         private val navigationWindowFocusListener = ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
             if (hasFocus) restoreNavigationFocus()
@@ -1803,6 +1821,10 @@ class StreamSettings : ThemedAppCompatActivity() {
             SettingsVisibilityController(
                 screenProvider = { preferenceScreen },
                 onCategoryEligibilityChanged = { rebuildCategoryList() },
+                onSearchResultClick = { screen, target, resultKey ->
+                    searchReturnPreferenceKey = resultKey
+                    openSettingsScreen(screen.key, target.key)
+                },
             )
         }
         private var pendingCategoryRevealKey: String? = null
@@ -1871,7 +1893,8 @@ class StreamSettings : ThemedAppCompatActivity() {
             val screen = preferenceScreen ?: return
             categoryList.clear()
             val items = ArrayList<CategoryItem>()
-            for (i in 0 until screen.preferenceCount) {
+            // PreferenceGroupAdapter sorts on its next UI pass; keep the sidebar in the same order now.
+            for (i in (0 until screen.preferenceCount).sortedBy { screen.getPreference(it).order }) {
                 val category = screen.getPreference(i) as? PreferenceCategory ?: continue
                 val eligible = visibilityController.isListed(category)
                 val title = category.title?.toString() ?: continue
@@ -1897,11 +1920,15 @@ class StreamSettings : ThemedAppCompatActivity() {
          * 非空查询匹配标题、说明和下拉选项文案。分类名命中时显示整组。
          */
         fun applySearchFilter(query: String) {
-            visibilityController.applySearch(query)
+            val revealLanguage = visibilityController.applySearch(query)
             if (query.isBlank()) refreshSettingsPresentation("list_fec_mode")
-            updateFloatBallSettingsSummary()
             preferenceScreen?.let { updateSearchCategoryActions(it) }
             refreshSearchPresentation()
+            if (revealLanguage && activeSettingsScreenKey == null) {
+                // Keep input focus while showing the first result even from a scrolled list.
+                (listView?.layoutManager as? LinearLayoutManager)?.scrollToPositionWithOffset(0, 0)
+                (activity as? StreamSettings)?.updateSelectedCategory(0)
+            }
         }
 
         /**
@@ -2873,6 +2900,42 @@ class StreamSettings : ThemedAppCompatActivity() {
             preference.setSummary(summary)
         }
 
+        private fun refreshCrownPreferenceSummary() {
+            val enabledPreference = findPreference<Preference>("checkbox_show_onscreen_keyboard")
+                ?: return
+            val prefs = PreferenceManager.getDefaultSharedPreferences(requireContext())
+            val currentId = prefs.getLong("current_config_id", 0L)
+            val profile = runCatching {
+                SuperConfigDatabaseHelper(requireContext()).use { helper ->
+                    val name = helper.queryConfigAttribute(
+                        currentId,
+                        PageConfigController.COLUMN_STRING_CONFIG_NAME,
+                        null
+                    ) as? String
+                    val count = helper.queryAllElementIds(currentId).size
+                    val profileCount = helper.queryAllConfigIds().size
+                    Triple(name.orEmpty(), count, profileCount)
+                }
+            }.getOrNull()
+            val name = profile?.first.orEmpty()
+            val count = profile?.second ?: 0
+            val profileCount = profile?.third ?: 0
+            enabledPreference.summary = if (name.isBlank()) {
+                getString(R.string.summary_crown_current_profile_empty)
+            } else {
+                getString(R.string.summary_crown_enabled_state, name, count)
+            }
+
+            // Design P1: the profiles row shows how many setups exist.
+            findPreference<Preference>("crown_config_management")?.apply {
+                summary = if (profileCount > 0) {
+                    getString(R.string.summary_crown_config_management_with_count, profileCount)
+                } else {
+                    getString(R.string.summary_crown_config_management)
+                }
+            }
+        }
+
         override fun onResume() {
             super.onResume()
             KeyboardAccessibilityEnabler.addAuthorizationListener(shizukuAuthorizationListener)
@@ -2899,6 +2962,13 @@ class StreamSettings : ThemedAppCompatActivity() {
             updateLocalSnapshotPreferenceSummary()
             updateExternalSyncDirectorySummary()
             updateConfigSyncStatusSummary()
+            refreshCrownPreferenceSummary()
+            // These summaries may change while another activity is open, without a
+            // preference change notification to refresh an active search.
+            if (visibilityController.isSearching()) {
+                visibilityController.refreshSearch()
+                refreshSearchPresentation()
+            }
             resumeDeveloperUnlockVerificationIfPending()
         }
 
@@ -3005,7 +3075,7 @@ class StreamSettings : ThemedAppCompatActivity() {
 
         fun openSettingsScreen(key: String, targetKey: String? = null) {
             val screen = findPreference<PreferenceScreen>(key) ?: return
-            if (screen === preferenceScreen || !screen.isVisible) return
+            if (screen === preferenceScreen || !visibilityController.isRuntimeVisible(screen)) return
             val recycler = listView ?: return
             if (activeSettingsScreenKey == null) {
                 mainListState = recycler.layoutManager?.onSaveInstanceState()
@@ -3031,7 +3101,8 @@ class StreamSettings : ThemedAppCompatActivity() {
             navigationGeneration++
             val restoreFocus = detailHardwareInput || listView?.isInTouchMode == false
             activeSettingsScreenKey = null
-            pendingNavigationFocusKey = if (restoreFocus) entryKey else null
+            pendingNavigationFocusKey = if (restoreFocus) searchReturnPreferenceKey ?: entryKey else null
+            searchReturnPreferenceKey = null
             replaceVisibleAdapter(mainListState)
             (activity as? StreamSettings)?.hideDetailSettings(this)
             mainListPadding?.let { listView.setPadding(it[0], it[1], it[2], it[3]) }
@@ -3077,6 +3148,7 @@ class StreamSettings : ThemedAppCompatActivity() {
             putParcelable(MAIN_LIST_STATE, mainListState)
             putBoolean(DETAIL_HARDWARE, detailHardwareInput)
             putString(DETAIL_FOCUS, pendingNavigationFocusKey ?: focusedPreferenceKey())
+            putString(SEARCH_RETURN_FOCUS, searchReturnPreferenceKey)
         }
 
         @SuppressLint("RestrictedApi")
@@ -3096,16 +3168,16 @@ class StreamSettings : ThemedAppCompatActivity() {
             }
         }
 
-        /** Wait beyond window-focus dispatch: older releases can otherwise overwrite the row. */
+        /** Reveal the requested row for touch as well as hardware navigation. */
         @SuppressLint("RestrictedApi")
         private fun restoreNavigationFocus(attempts: Int = 5) {
             val key = pendingNavigationFocusKey ?: return
             val recycler = listView ?: return
-            if (settingsChoiceViewDestroyed || !recycler.hasWindowFocus()) return
+            if (settingsChoiceViewDestroyed) return
             val generation = navigationGeneration
             recycler.post {
                 if (!isAdded || settingsChoiceViewDestroyed || generation != navigationGeneration ||
-                    !recycler.hasWindowFocus() || settingsChoiceDialog != null) return@post
+                    settingsChoiceDialog != null) return@post
                 if (!recycler.isLaidOut || recycler.isLayoutRequested || recycler.isComputingLayout ||
                     recycler.hasPendingAdapterUpdates()) {
                     recycler.postOnAnimation {
@@ -3114,25 +3186,51 @@ class StreamSettings : ThemedAppCompatActivity() {
                     return@post
                 }
                 val adapter = recycler.adapter as? PreferenceGroupAdapter ?: return@post
+                val focusRequested = activeSettingsScreenKey == null || detailHardwareInput
                 val requestedPosition = adapter.getPreferenceAdapterPosition(key).takeIf { it >= 0 }
-                val position = requestedPosition?.takeIf {
-                    adapter.getItem(it)?.let { item -> item.isEnabled && item.isSelectable } == true
-                } ?: (0 until adapter.itemCount).firstOrNull {
-                    adapter.getItem(it)?.let { item -> item.isEnabled && item.isSelectable } == true
-                }
+                val position = requestedPosition ?: if (focusRequested) {
+                    (0 until adapter.itemCount).firstOrNull {
+                        adapter.getItem(it)?.let { item -> item.isEnabled && item.isSelectable } == true
+                    }
+                } else null
                 if (position == null) {
                     pendingNavigationFocusKey = null
                     return@post
                 }
+                val layout = recycler.layoutManager as? LinearLayoutManager
                 val row = recycler.findViewHolderForAdapterPosition(position)?.itemView
-                if (row != null && row.isShown && row.requestFocusFromTouch()) {
+                val viewportHeight = recycler.height - recycler.paddingTop - recycler.paddingBottom
+                val isFullyVisible = row != null && row.isShown && row.top >= recycler.paddingTop &&
+                    (row.bottom <= recycler.height - recycler.paddingBottom ||
+                        // A row taller than the viewport cannot fit; reveal its beginning.
+                        (row.height > viewportHeight && row.top == recycler.paddingTop))
+                if (!isFullyVisible) {
+                    if (attempts > 0) {
+                        if (layout != null) layout.scrollToPositionWithOffset(position, 0)
+                        else recycler.scrollToPosition(position)
+                        recycler.postOnAnimation {
+                            if (generation == navigationGeneration) restoreNavigationFocus(attempts - 1)
+                        }
+                    } else {
+                        pendingNavigationFocusKey = null
+                    }
+                    return@post
+                }
+                val item = adapter.getItem(position)
+                if (!focusRequested || item?.isEnabled != true || !item.isSelectable) {
                     pendingNavigationFocusKey = null
-                } else if (attempts > 0) {
-                    recycler.scrollToPosition(position)
-                    recycler.postOnAnimation {
-                        if (generation == navigationGeneration) restoreNavigationFocus(attempts - 1)
+                } else if (recycler.hasWindowFocus()) {
+                    if (row?.requestFocusFromTouch() == true) {
+                        pendingNavigationFocusKey = null
+                    } else if (attempts > 0) {
+                        recycler.postOnAnimation {
+                            if (generation == navigationGeneration) restoreNavigationFocus(attempts - 1)
+                        }
+                    } else {
+                        pendingNavigationFocusKey = null
                     }
                 }
+                // If the window is not focused, the window-focus listener retries the focus.
             }
         }
 
@@ -3172,6 +3270,7 @@ class StreamSettings : ThemedAppCompatActivity() {
             mainListState = navigation?.getParcelable(MAIN_LIST_STATE)
             detailHardwareInput = navigation?.getBoolean(DETAIL_HARDWARE) ?: false
             pendingNavigationFocusKey = navigation?.getString(DETAIL_FOCUS)
+            searchReturnPreferenceKey = navigation?.getString(SEARCH_RETURN_FOCUS)
             // Keep search updates local instead of rebinding the entire list.
             preferenceManager.preferenceComparisonCallback = PreferenceManager.SimplePreferenceComparisonCallback()
             // 添加阴影主题
@@ -3194,6 +3293,7 @@ class StreamSettings : ThemedAppCompatActivity() {
                 }
             }
             setupInputModePresetPreference()
+            setupRemoteDesktopMouseModePreference()
             setupPerfOverlayPreferences()
             setupMicrophoneButtonPositionPreference()
             setupFloatBallSettings()
@@ -3256,9 +3356,8 @@ class StreamSettings : ThemedAppCompatActivity() {
 
             // Hide remote desktop mouse mode on pre-Oreo (which doesn't have pointer capture)
             // and NVIDIA SHIELD devices (which support raw mouse input in pointer capture mode)
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
-                    requireActivity().packageManager.hasSystemFeature("com.nvidia.feature.shield")) {
-                findPreference<Preference>("checkbox_absolute_mouse_mode")?.let { it.parent?.removePreference(it) }
+            if (!PreferenceConfiguration.supportsDesktopMouseMode(requireContext())) {
+                findPreference<Preference>(PreferenceConfiguration.ABSOLUTE_MOUSE_MODE_PREF_STRING)?.let { it.parent?.removePreference(it) }
             }
 
             // Keep the controller-sensor option visible on Android 12/12L as an explicit
@@ -3566,9 +3665,29 @@ class StreamSettings : ThemedAppCompatActivity() {
                     }
             findPreference<Preference>(PreferenceConfiguration.CROWN_CONFIG_MANAGEMENT_STRING)!!.onPreferenceClickListener =
                     Preference.OnPreferenceClickListener {
+                        startActivity(
+                            Intent(requireActivity(), CrownStoreActivity::class.java)
+                                .putExtra(CrownStoreActivity.EXTRA_OPEN_MY_CROWNS, true)
+                        )
+                        true
+                    }
+            listOf("crown_config_management", "crown_store_view", "crown_import_package").forEach { key ->
+                findPreference<Preference>(key)?.widgetLayoutResource = R.layout.preference_widget_navigation
+            }
+            findPreference<Preference>("crown_store_view")?.onPreferenceClickListener =
+                    Preference.OnPreferenceClickListener {
                         startActivity(Intent(requireActivity(), CrownStoreActivity::class.java))
                         true
                     }
+            findPreference<Preference>("crown_import_package")?.onPreferenceClickListener =
+                    Preference.OnPreferenceClickListener {
+                        startActivity(
+                            Intent(requireActivity(), CrownStoreActivity::class.java)
+                                .putExtra(CrownStoreActivity.EXTRA_OPEN_IMPORT_PACKAGE, true)
+                        )
+                        true
+                    }
+            refreshCrownPreferenceSummary()
 
             findPreference<Preference>("documentation_handbook")!!.onPreferenceClickListener =
                     Preference.OnPreferenceClickListener {
@@ -4066,6 +4185,8 @@ class StreamSettings : ThemedAppCompatActivity() {
             if (changedKey == null || changedKey in setOf(
                     "checkbox_adaptive_bitrate", "list_abr_mode",
                     PreferenceConfiguration.BITRATE_PREF_STRING,
+                    PreferenceConfiguration.ENABLE_METERED_BITRATE_PREF_STRING,
+                    PreferenceConfiguration.METERED_BITRATE_PREF_STRING,
                     PreferenceConfiguration.AUTO_ADJUST_BITRATE_PREF_STRING,
                     PreferenceConfiguration.RESOLUTION_PREF_STRING,
                     PreferenceConfiguration.FPS_PREF_STRING,
@@ -4106,6 +4227,12 @@ class StreamSettings : ThemedAppCompatActivity() {
             }
             refreshFeaturePageVisibility(preferenceScreen)
             updateFeaturePageSummaries()
+            // Searchable summaries can include current values or other derived state.
+            // Re-evaluate them after presentation updates, including while a detail page is open.
+            if (visibilityController.isSearching()) {
+                visibilityController.refreshSearch()
+                refreshSearchPresentation()
+            }
         }
 
         private fun updateHapticsPreferences() {
@@ -4220,9 +4347,24 @@ class StreamSettings : ThemedAppCompatActivity() {
             val valueText = ContextCompat.getColor(bitrate.context, R.color.ui_shell_text_primary)
             val disabledAccent = ContextCompat.getColor(bitrate.context, R.color.ui_shell_text_disabled_primary)
             val recommended = prefs.getBoolean(PreferenceConfiguration.AUTO_ADJUST_BITRATE_PREF_STRING, true)
+            val dualBitrate = prefs.getBoolean(
+                PreferenceConfiguration.ENABLE_METERED_BITRATE_PREF_STRING,
+                false
+            )
+            val meteredBitrate = prefs.getInt(
+                PreferenceConfiguration.METERED_BITRATE_PREF_STRING,
+                PreferenceConfiguration.getDefaultMeteredBitrate(bitrate.currentValue)
+            ).coerceIn(500, 800_000)
             val description = buildString {
                 append(getString(if (adaptiveBitrate.isChecked) R.string.summary_seekbar_bitrate_baseline
                                  else R.string.summary_seekbar_bitrate))
+                if (dualBitrate) {
+                    append("\n").append(getString(
+                        R.string.summary_dual_bitrate_values,
+                        bitrate.formatDisplayValue(bitrate.currentValue) + " " + bitrate.suffix.orEmpty(),
+                        bitrate.formatDisplayValue(meteredBitrate) + " " + bitrate.suffix.orEmpty()
+                    ))
+                }
                 if (adaptiveBitrate.isChecked) {
                     val range = AdaptiveBitrateService.bitrateRange(bitrate.currentValue,
                         prefs.getString("list_abr_mode", "balanced") ?: "balanced")
@@ -4235,7 +4377,17 @@ class StreamSettings : ThemedAppCompatActivity() {
             bitrate.dialogMessageText = getString(if (adaptiveBitrate.isChecked)
                 R.string.summary_seekbar_bitrate_baseline else R.string.summary_seekbar_bitrate)
             applyHighlightedSummary(bitrate, valueText, disabledAccent,
-                currentValueProvider = { "${it.formatDisplayValue(it.currentValue)} ${it.suffix.orEmpty()}" },
+                currentValueProvider = {
+                    if (dualBitrate) {
+                        getString(
+                            R.string.summary_dual_bitrate_values,
+                            "${it.formatDisplayValue(it.currentValue)} ${it.suffix.orEmpty()}",
+                            "${it.formatDisplayValue(meteredBitrate)} ${it.suffix.orEmpty()}"
+                        )
+                    } else {
+                        "${it.formatDisplayValue(it.currentValue)} ${it.suffix.orEmpty()}"
+                    }
+                },
                 descriptionProvider = { description })
 
             findPreference<ListPreference>("list_fec_mode")?.let { fec ->
@@ -4380,6 +4532,24 @@ class StreamSettings : ThemedAppCompatActivity() {
             }
         }
 
+        private fun setupRemoteDesktopMouseModePreference() {
+            val preference = findPreference<CheckBoxPreference>(
+                PreferenceConfiguration.ABSOLUTE_MOUSE_MODE_PREF_STRING
+            ) ?: return
+
+            preference.setOnPreferenceChangeListener { _, newValue ->
+                if (newValue == true &&
+                    PreferenceConfiguration.supportsDesktopMouseMode(requireContext())
+                ) {
+                    // Absolute mode is a modifier of the external-mouse pointer path.
+                    PreferenceManager.getDefaultSharedPreferences(requireContext()).edit()
+                        .putBoolean(PreferenceConfiguration.ENABLE_NATIVE_MOUSE_POINTER_PREF_STRING, true)
+                        .apply()
+                }
+                true
+            }
+        }
+
         private fun setupMicrophoneButtonPositionPreference() {
             val positionPreference = findPreference<ListPreference>(
                 MicrophoneButtonPreferences.KEY_PRESET_POSITION
@@ -4426,10 +4596,7 @@ class StreamSettings : ThemedAppCompatActivity() {
                 }
                 getString(R.string.float_ball_summary_enabled, position, delay)
             }
-            val matched = visibilityController.matchingDescendant(screen)?.title
-            screen.summary = if (matched != null) {
-                getString(R.string.float_ball_summary_search, status, matched)
-            } else status
+            screen.summary = status
         }
 
         private fun setupPerfOverlayPreferences() {

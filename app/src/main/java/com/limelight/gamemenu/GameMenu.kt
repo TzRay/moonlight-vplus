@@ -4,13 +4,19 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.app.Dialog
 import android.content.ContentValues
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
+import android.view.Gravity
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -18,13 +24,14 @@ import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.ViewGroup
 import android.view.WindowManager
-import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import android.net.Uri
 import androidx.activity.ComponentDialog
 import androidx.activity.OnBackPressedCallback
 import androidx.compose.runtime.CompositionLocalProvider
@@ -34,11 +41,21 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import androidx.core.view.WindowCompat
 import androidx.core.view.doOnLayout
 import androidx.preference.PreferenceManager
 import com.google.gson.JsonArray
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.DecodeHintType
+import com.google.zxing.MultiFormatReader
+import com.google.zxing.NotFoundException
+import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.integration.android.IntentIntegrator
+import com.google.zxing.qrcode.QRCodeWriter
 import com.limelight.CustomKeyData
 import com.limelight.CustomKeyRepository
 import com.limelight.Game
@@ -51,18 +68,20 @@ import com.limelight.binding.input.KeyboardTranslator
 import com.limelight.binding.input.MenuAxisNavigationState
 import com.limelight.binding.input.advance_setting.KeyboardKeyPickerController
 import com.limelight.binding.input.advance_setting.config.PageConfigController
-import com.limelight.binding.input.advance_setting.element.ElementController
 import com.limelight.nvstream.NvConnection
 import com.limelight.nvstream.http.NvApp
 import com.limelight.perfhud.PerfHudDensity
 import com.limelight.preferences.CustomFrameRatesStore
+import com.limelight.preferences.PerfOverlayDisplayItemsPreference
 import com.limelight.preferences.PreferenceConfiguration
 import com.limelight.preferences.TouchModePreset
 import com.limelight.ui.UiDismissKeyHandler
 import com.limelight.ui.isGamepadNavigationSource
 import com.limelight.ui.showAppInfoSheet
 import com.limelight.utils.AppActionSheet
+import com.limelight.utils.AppDialogStyler
 import com.limelight.utils.KeyCodeMapper
+import com.limelight.utils.UiHelper
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.ArrayDeque
@@ -75,6 +94,35 @@ internal const val GAME_MENU_KEYCODE_DPAD_UP_LEFT = 268
 internal const val GAME_MENU_KEYCODE_DPAD_UP_RIGHT = 269
 internal const val GAME_MENU_KEYCODE_DPAD_DOWN_LEFT = 270
 internal const val GAME_MENU_KEYCODE_DPAD_DOWN_RIGHT = 271
+
+internal const val PERF_ENTRY_FOCUS_KEY = "perf_entry"
+internal const val PERF_STYLE_FOCUS_KEY = "perf_style"
+internal const val PERF_MODE_FOCUS_KEY = "perf_mode"
+internal const val PERF_METRICS_FOCUS_KEY = "perf_metrics"
+internal const val PERF_POSITION_RESET_FOCUS_KEY = "perf_position_reset"
+
+internal fun GameMenuPageLayout.isPerformancePage(): Boolean =
+    this == GameMenuPageLayout.PERF_OVERLAY ||
+    this == GameMenuPageLayout.PERF_METRICS
+
+internal fun performancePageFocusKey(from: GameMenuPageLayout, to: GameMenuPageLayout): String? =
+    when {
+        from == GameMenuPageLayout.PERF_METRICS && to == GameMenuPageLayout.PERF_OVERLAY -> PERF_METRICS_FOCUS_KEY
+        from == GameMenuPageLayout.PERF_OVERLAY && to == GameMenuPageLayout.STANDARD -> PERF_ENTRY_FOCUS_KEY
+        to == GameMenuPageLayout.PERF_OVERLAY -> PERF_STYLE_FOCUS_KEY
+        else -> null
+    }
+
+internal fun performanceMetricEntries(
+    names: List<CharSequence>,
+    values: List<CharSequence>,
+    hasBattery: Boolean
+): List<Pair<CharSequence, String>> = names.zip(values)
+    .map { (name, value) -> name to value.toString() }
+    .filter { (_, value) -> hasBattery || value != "battery" }
+
+internal fun togglePerformanceMetric(current: Set<String>, value: String): Set<String> =
+    if (value in current) current - value else current + value
 
 internal fun mapGameMenuConfirmKeyCode(keyCode: Int): Int {
     return when (keyCode) {
@@ -109,6 +157,7 @@ internal fun resolveCustomKeyName(enteredName: String, selectedKeysName: String)
 
 internal fun createGameMenuBackOption(
     label: String,
+    focusKey: String? = null,
     onBack: () -> Unit
 ) = GameMenu.MenuOption(
     label = label,
@@ -116,7 +165,8 @@ internal fun createGameMenuBackOption(
     runnable = Runnable(onBack),
     iconKey = null,
     isShowIcon = false,
-    isKeepDialog = true
+    isKeepDialog = true,
+    focusKey = focusKey
 )
 
 internal fun isGameMenuDirectionalKey(keyCode: Int): Boolean =
@@ -185,6 +235,8 @@ class GameMenu(
     private var parentFocusRestoreRequestState: MutableIntState? = null
     private var hardwareFocusRequestState: MutableIntState? = null
     private var composeUiState: MutableState<GameMenuComposeUiState>? = null
+    // 编辑模式下拖动的顺序暂存：未提交前不落盘，退出编辑/松手时统一提交。
+    private var pendingSpecialKeys: List<CustomKeyData>? = null
     private val guideDismissController = GameMenuGuideDismissController()
     // 标志：上一次运行的选项是否打开了子菜单（由 showSubMenu 设置）
     private var lastActionOpenedSubmenu = false
@@ -590,7 +642,9 @@ class GameMenu(
         val showChevron: Boolean = false,
         val inlineControl: InlineControl? = null,
         val selected: Boolean = false,
-        val presentation: GameMenuOptionPresentation = GameMenuOptionPresentation.DEFAULT
+        val presentation: GameMenuOptionPresentation = GameMenuOptionPresentation.DEFAULT,
+        val focusKey: String? = null,
+        val tintIcon: Boolean = false
     ) {
         constructor(label: String, runnable: Runnable?) :
                 this(label, false, runnable, null, true, false)
@@ -610,7 +664,10 @@ class GameMenu(
             val checked: Boolean,
             val toggleAction: Runnable? = null
         ) : InlineControl
-        data class Segmented(val segments: List<SegmentOption>) : InlineControl
+        data class Segmented(
+            val segments: List<SegmentOption>,
+            val maxWidth: Dp? = null
+        ) : InlineControl
     }
 
     data class SegmentOption(
@@ -682,6 +739,26 @@ class GameMenu(
                 subtitle = segment.subtitle,
                 selected = segment.selected,
                 presentation = GameMenuOptionPresentation.PRIMARY_MODE
+            )
+        }
+
+        if (game.prefConfig.enableNativeMousePointer && game.prefConfig.supportsDesktopMouseMode &&
+            !game.prefConfig.screenDs5Touchpad) {
+            val toggleDesktopMode = Runnable {
+                game.setExternalMouseDesktopMode(!game.prefConfig.absoluteMouseMode)
+            }
+            touchModeOptionsList.add(
+                MenuOption(
+                    label = getString(R.string.title_checkbox_absolute_mouse_mode),
+                    isWithGameFocus = false,
+                    runnable = toggleDesktopMode,
+                    iconKey = null,
+                    isShowIcon = false,
+                    isKeepDialog = true,
+                    subtitle = getString(R.string.game_menu_external_mouse_desktop_summary),
+                    inlineControl = InlineControl.Toggle(game.prefConfig.absoluteMouseMode, toggleAction = toggleDesktopMode),
+                    presentation = GameMenuOptionPresentation.COMPATIBLE_ACTION
+                )
             )
         }
 
@@ -994,26 +1071,27 @@ class GameMenu(
                 deviceQuickOptions = device?.getGameMenuQuickOptions().orEmpty(),
                 crownToggleText = getCrownToggleText(),
                 isSubmenu = false,
-                pageLayout = GameMenuPageLayout.STANDARD
+                pageLayout = GameMenuPageLayout.STANDARD,
+                initialFocusOptionKey = null
             )
         }
     }
 
     private fun refreshCurrentMenuPage() {
-        if (composeUiState?.value?.pageLayout == GameMenuPageLayout.MICROPHONE) {
-            return
-        }
-        if (composeUiState?.value?.pageLayout == GameMenuPageLayout.TOUCH_MODE) {
-            showTouchModeMenu()
-        } else {
-            rebuildAndReplaceMenu()
+        when (composeUiState?.value?.pageLayout) {
+            GameMenuPageLayout.MICROPHONE -> return
+            GameMenuPageLayout.SPECIAL_KEYS -> refreshComposeCustomKeys()
+            GameMenuPageLayout.TOUCH_MODE -> showTouchModeMenu()
+            GameMenuPageLayout.PERF_OVERLAY -> refreshPerformancePage()
+            GameMenuPageLayout.PERF_METRICS -> refreshPerformanceMetricsPage()
+            else -> rebuildAndReplaceMenu()
         }
     }
 
     /**
      * 显示"王冠功能"的二级菜单
      */
-    private fun showCrownFunctionMenu() {
+    internal fun showCrownFunctionMenu() {
         if (!game.isCrownFeatureEnabled) return
         showSubMenu(
             getString(R.string.game_menu_crown_function_title),
@@ -1025,6 +1103,7 @@ class GameMenu(
         label: String,
         iconKey: String,
         subtitle: String,
+        keepMenu: Boolean = false,
         action: () -> Unit
     ): MenuOption {
         return MenuOption(
@@ -1033,7 +1112,7 @@ class GameMenu(
             runnable = Runnable { action() },
             iconKey = iconKey,
             isShowIcon = true,
-            isKeepDialog = false,
+            isKeepDialog = keepMenu,
             subtitle = subtitle,
             isCrownControl = true
         )
@@ -1050,7 +1129,7 @@ class GameMenu(
     }
 
     private fun buildEnabledCrownFunctionOptions(controllerManager: com.limelight.binding.input.advance_setting.ControllerManager?): Array<MenuOption> {
-        return arrayOf(
+        return listOfNotNull(
             createCrownOption(
                 getString(R.string.game_menu_toggle_elements_visibility),
                 "crown_visibility",
@@ -1088,8 +1167,11 @@ class GameMenu(
                 controllerManager?.let { cm ->
                     game.toggleBackKeyMenuType()
                     game.setcurrentBackKeyMenu(Game.BackKeyMenuMode.NO_MENU)
-                    cm.elementController?.changeMode(ElementController.Mode.Edit)
-                    cm.elementController?.open()
+                    val sourceGame = game
+                    val sourceDevice = device
+                    cm.elementController?.enterEditMode {
+                        sourceGame.reopenCrownGameMenu(sourceDevice)
+                    }
                     cm.superPagesController?.let { spc ->
                         if (spc.pageNow === spc.pageNull) {
                             spc.returnOperation()
@@ -1098,13 +1180,70 @@ class GameMenu(
                 }
             },
             createCrownOption(
+                getString(R.string.crown_ai_title),
+                "crown_ai_layout",
+                getString(R.string.crown_ai_subtitle),
+                keepMenu = true
+            ) {
+                showCrownAiLayout()
+            },
+            if (game.canUndoCrownAiProfile()) createCrownOption(
+                getString(R.string.crown_ai_undo),
+                "crown_profiles",
+                getString(R.string.crown_ai_undo_summary)
+            ) {
+                game.undoCrownAiProfile()
+            } else null,
+            if (game.hasRememberedCrownAiProfile()) createCrownOption(
+                getString(R.string.crown_ai_forget),
+                "crown_profiles",
+                getString(R.string.crown_ai_forget_summary)
+            ) {
+                game.forgetCrownAiProfile()
+            } else null,
+            if (CrownAiLayoutSheet.hasFramePermission(game)) createCrownOption(
+                getString(R.string.crown_ai_revoke_capture),
+                "crown_ai_layout",
+                getString(R.string.crown_ai_revoke_summary)
+            ) {
+                CrownAiLayoutSheet.clearFramePermission(game)
+                Toast.makeText(game, R.string.crown_ai_revoked, Toast.LENGTH_SHORT).show()
+            } else null,
+            createCrownOption(
                 getString(R.string.game_menu_configure_crown_function),
                 "crown_back_key",
                 getString(R.string.crown_control_back_key_subtitle)
             ) {
                 game.toggleBackKeyMenuType()
             }
+        ).toTypedArray()
+    }
+
+    private fun showCrownAiLayout() {
+        val parent = activeDialog?.takeIf { it.isShowing } ?: return
+        if (activeChildDialog?.isShowing == true) return
+        val flow = CrownAiLayoutSheet(
+            game,
+            isMenuOpen = { activeDialog === parent && parent.isShowing },
+            onUseExisting = {
+                parent.dismiss()
+                game.setcurrentBackKeyMenu(Game.BackKeyMenuMode.NO_MENU_LOCKED)
+                game.controllerManager?.pageConfigController?.open()
+            },
+            onApplied = { name ->
+                parent.dismiss()
+                Toast.makeText(game, game.getString(R.string.crown_ai_applied, name), Toast.LENGTH_LONG).show()
+            }
         )
+        val dialog = flow.show()
+        val dismissKey = { event: KeyEvent ->
+            UiDismissKeyHandler.handle(event.action, event.keyCode) {
+                if (!flow.handleBack()) dialog.cancel()
+            }
+        }
+        dialog.setOnKeyListener { _, _, event -> dismissKey(event) }
+        registerChildDialog(dialog, onDismiss = flow::close, onDismissKey = dismissKey)
+        flow.start()
     }
 
     /** Routes menu touch feedback through the non-blocking phone-vibration coordinator. */
@@ -1245,7 +1384,10 @@ class GameMenu(
                 touchpadSensitivity = touchpadSensitivityController.snapshot(),
                 customKeys = getSavedCustomKeys(),
                 usbForwardingEnabled = true, // Keep setup and unavailable reasons discoverable.
-                pageLayout = pageLayout
+                pageLayout = pageLayout,
+                initialFocusOptionKey = SPECIAL_KEY_ADD_FOCUS_KEY.takeIf {
+                    pageLayout == GameMenuPageLayout.SPECIAL_KEYS
+                }
             )
         )
         val hardwareFocusRequest = mutableIntStateOf(0)
@@ -1376,6 +1518,7 @@ class GameMenu(
                     GameMenuScreen(
                         state = state.value,
                         callbacks = callbacks,
+                        specialKeyCallbacks = buildSpecialKeyPanelCallbacks(),
                         useFabricTexture = renderingProfile.useFabricTexture,
                         hardwareFocusRequestToken = hardwareFocusRequest.intValue,
                         restoreFocusRequestToken = parentFocusRestoreRequest.intValue,
@@ -1428,6 +1571,28 @@ class GameMenu(
             if (event.action == KeyEvent.ACTION_DOWN) {
                 rememberControllerNavigation(event)
             }
+            // 排序模式内 B/Back 只取消选中或退出排序，不直接关闭页面。
+            if (state.value.specialKeyReorderMode &&
+                UiDismissKeyHandler.handle(
+                    event.action,
+                    keyCode,
+                    onDismiss = ::cancelSpecialKeyReorderPick,
+                    dismissOnBack = false
+                )
+            ) {
+                return@setOnKeyListener true
+            }
+            // 勾选删除模式内 B/Back 先清空勾选，再退出勾选模式。
+            if (state.value.specialKeySelectMode &&
+                UiDismissKeyHandler.handle(
+                    event.action,
+                    keyCode,
+                    onDismiss = ::cancelSpecialKeySelect,
+                    dismissOnBack = false
+                )
+            ) {
+                return@setOnKeyListener true
+            }
             if (event.action == KeyEvent.ACTION_DOWN &&
                 isGameMenuNavigationKey(keyCode) &&
                 !composeView.hasFocus()
@@ -1452,6 +1617,7 @@ class GameMenu(
 
         // 关闭时清理状态
         dialog.setOnDismissListener {
+            commitSpecialKeys()
             prepareForInputOwnerChange()
             activeChildDialog?.dismiss()
             activeChildDialog = null
@@ -1487,6 +1653,15 @@ class GameMenu(
     }
 
     private fun handleDismissRequest(dialog: ComponentDialog) {
+        // 手势返回与硬件 B 在排序/勾选模式内一致：先取消选中，再退出模式。
+        if (composeUiState?.value?.specialKeyReorderMode == true) {
+            cancelSpecialKeyReorderPick()
+            return
+        }
+        if (composeUiState?.value?.specialKeySelectMode == true) {
+            cancelSpecialKeySelect()
+            return
+        }
         if (guideDismissController.dismissIfShowing()) return
         if (!navigateBack()) dialog.cancel()
     }
@@ -1854,14 +2029,17 @@ class GameMenu(
     }
 
     private fun finishChildDialog(dialog: Dialog, onDismiss: () -> Unit) {
-        if (activeChildDialog !== dialog) return
+        val wasActive = activeChildDialog === dialog
+        if (wasActive) {
+            prepareForInputOwnerChange()
+            activeChildDialog = null
+            activeChildDismissKeyHandler = null
+        }
         val decorView = dialog.window?.decorView
-        prepareForInputOwnerChange()
-        activeChildDialog = null
-        activeChildDismissKeyHandler = null
-        onDismiss()
         decorView?.setOnKeyListener(null)
         decorView?.setOnGenericMotionListener(null)
+        onDismiss()
+        if (!wasActive) return
         val parentDialog = activeDialog
         val parentComposeView = activeComposeView
         parentComposeView?.post {
@@ -1884,11 +2062,12 @@ class GameMenu(
 
     private fun refreshComposeCustomKeys() {
         composeUiState?.let { state ->
-            state.value = state.value.copy(customKeys = getSavedCustomKeys())
+            val keys = getSavedCustomKeys()
+            val current = state.value
+            state.value = current.copy(customKeys = keys)
         }
     }
 
-    private fun dpToPx(dp: Int): Int = (dp * game.resources.displayMetrics.density).toInt()
 
     /** 解析 action id → Triple(label, iconRes, iconText)，无效返回 null。 */
     private fun resolveAction(id: String): Triple<String, Int, String?>? {
@@ -2022,9 +2201,14 @@ class GameMenu(
 
     private fun showMenuPage(page: MenuPage, pushCurrent: Boolean = false, replaceCurrent: Boolean = false) {
         val state = composeUiState ?: return
+        commitSpecialKeys()
+        val previousLayout = state.value.pageLayout
+        val performanceTransition = previousLayout != page.layout &&
+            (previousLayout.isPerformancePage() || page.layout.isPerformancePage())
+        if (performanceTransition) prepareForInputOwnerChange()
         if (state.value.pageLayout == GameMenuPageLayout.MICROPHONE && page.layout != GameMenuPageLayout.MICROPHONE) {
             microphoneMenuController.stop()
-            prepareForInputOwnerChange()
+            if (!performanceTransition) prepareForInputOwnerChange()
         }
         val restoreMicrophoneEntry = state.value.pageLayout == GameMenuPageLayout.MICROPHONE &&
             page.layout == GameMenuPageLayout.STANDARD
@@ -2035,11 +2219,24 @@ class GameMenu(
             isSubmenu = menuStack.isNotEmpty(),
             restoreMicrophoneEntry = restoreMicrophoneEntry,
             pageLayout = page.layout,
+            // 页面切换时统一退出特殊按键的编辑/勾选状态，避免状态跨页面残留。
+            specialKeyReorderMode = false,
+            specialKeyPickedIndex = -1,
+            specialKeySelectMode = false,
+            specialKeyCheckedIndexes = emptySet(),
             pageGeneration = if (pushCurrent && !replaceCurrent) {
                 state.value.pageGeneration + 1
             } else {
                 page.generation
-            }
+            },
+            initialFocusOptionKey = if (page.layout == GameMenuPageLayout.SPECIAL_KEYS) {
+                SPECIAL_KEY_ADD_FOCUS_KEY
+            } else {
+                performancePageFocusKey(previousLayout, page.layout)
+            },
+            pageFocusRequest = if (performanceTransition && state.value.controllerNavigationActive) {
+                state.value.pageFocusRequest + 1
+            } else state.value.pageFocusRequest
         )
         if (controllerNavigationIsCurrent()) {
             hardwareFocusRequestState?.let { request -> request.intValue++ }
@@ -2049,12 +2246,26 @@ class GameMenu(
     private fun navigateBack(): Boolean {
         if (menuStack.isEmpty()) return false
         val page = menuStack.pop()
-        showMenuPage(page)
+        val currentLayout = composeUiState?.value?.pageLayout
+        val freshPage = when {
+            currentLayout == GameMenuPageLayout.PERF_METRICS &&
+                page.layout == GameMenuPageLayout.PERF_OVERLAY ->
+                page.copy(options = buildPerformancePageOptions())
+            page.layout == GameMenuPageLayout.STANDARD &&
+                (currentLayout == GameMenuPageLayout.PERF_OVERLAY ||
+                    currentLayout == GameMenuPageLayout.TOUCH_MODE) ->
+                page.copy(options = mutableListOf<MenuOption>().also(::buildNormalMenuOptions))
+            else -> page
+        }
+        showMenuPage(freshPage)
         return true
     }
 
+    // Game routes USB axes through this existing capability check. Performance pages
+    // use the same right-stick scrolling contract as the microphone list.
     fun usesMicrophoneInput(): Boolean = activeChildDialog == null &&
-        composeUiState?.value?.pageLayout == GameMenuPageLayout.MICROPHONE
+        (composeUiState?.value?.pageLayout == GameMenuPageLayout.MICROPHONE ||
+            composeUiState?.value?.pageLayout?.isPerformancePage() == true)
 
     private fun stopMicrophoneScroll() {
         handler.removeCallbacks(microphoneScroll)
@@ -2140,76 +2351,272 @@ class GameMenu(
      * 显示特殊按键菜单
      */
     private fun showSpecialKeysMenu() {
-        val options = mutableListOf<MenuOption>()
-
-        val hasKeys = loadAndAddAllKeys(options)
-
-        options.add(gameMenuChildDialogOption(
-            label = getString(R.string.game_menu_add_custom_key),
-            action = Runnable { showAddCustomKeyDialog() }
-        ))
-
-        if (hasKeys) {
-            options.add(gameMenuChildDialogOption(
-                label = getString(R.string.game_menu_delete_custom_key),
-                action = Runnable { showDeleteKeysDialog() }
-            ))
-        }
-
-        options.add(
-            createGameMenuBackOption(getString(R.string.game_menu_cancel)) {
-                if (!navigateBack()) activeDialog?.cancel()
-            }
+        showSubMenu(
+            getString(R.string.game_menu_send_keys),
+            emptyArray(),
+            GameMenuPageLayout.SPECIAL_KEYS
         )
-
-        showSubMenu(getString(R.string.game_menu_send_keys), options.toTypedArray())
     }
 
-    private fun loadAndAddAllKeys(options: MutableList<MenuOption>): Boolean {
-        val loadedKeys = getSavedCustomKeys()
-        if (loadedKeys.isEmpty()) return false
+    private fun buildSpecialKeyPanelCallbacks() = SpecialKeyPanelCallbacks(
+        onSend = { index ->
+            // 发送读取当前预览列表，避免拖拽暂存期间索引与磁盘数据错位。
+            composeUiState?.value?.customKeys?.getOrNull(index)?.let { sendKeys(it.keys) }
+        },
+        onAdd = { showAddCustomKeyDialog() },
+        onDelete = ::showDeleteKeysDialog,
+        onEdit = ::editSpecialKey,
+        onReorderToggle = ::toggleSpecialKeyReorderMode,
+        onPick = ::pickSpecialKey,
+        onMove = ::moveSpecialKey,
+        onTileTap = ::specialKeyTileTap,
+        onSelectToggle = ::toggleSpecialKeySelectMode,
+        onCheck = ::toggleSpecialKeyCheck,
+        onSelectAll = ::selectAllSpecialKeys,
+        onDeleteChecked = ::deleteCheckedSpecialKeys,
+        onRemoveKey = ::removeSpecialKeyAt,
+        onDragCommit = {
+            commitSpecialKeys()
+            pickSpecialKey(-1)
+        },
+        onImport = ::showSpecialKeyImportDialog,
+        onShare = { showSpecialKeyShareSelection(getSavedCustomKeys()) }
+    )
 
-        for (keyData in loadedKeys) {
-            options.add(MenuOption(keyData.name, false, { sendKeys(keyData.keys) }, null, false))
+    private fun toggleSpecialKeyReorderMode() {
+        composeUiState?.let { state ->
+            val current = state.value
+            val entering = !current.specialKeyReorderMode
+            if (entering) {
+                // 编辑模式与勾选互斥，进入编辑同时退出勾选。
+                commitSpecialKeys()
+                state.value = current.copy(
+                    specialKeyReorderMode = true,
+                    specialKeySelectMode = false,
+                    specialKeyCheckedIndexes = emptySet()
+                )
+                return@let
+            }
+            commitSpecialKeys()
+            state.value = current.copy(
+                specialKeyReorderMode = !current.specialKeyReorderMode,
+                specialKeyPickedIndex = -1
+            )
         }
+    }
+
+    private fun cancelSpecialKeyReorderPick() {
+        composeUiState?.let { state ->
+            val current = state.value
+            state.value = if (current.specialKeyPickedIndex != -1) {
+                current.copy(specialKeyPickedIndex = -1)
+            } else {
+                current.copy(specialKeyReorderMode = false)
+            }
+        }
+        commitSpecialKeys()
+    }
+
+    private fun toggleSpecialKeySelectMode() {
+        composeUiState?.let { state ->
+            val current = state.value
+            val entering = !current.specialKeySelectMode
+            if (entering) {
+                // 勾选与编辑模式互斥：进入勾选先提交排序暂存并退出编辑。
+                commitSpecialKeys()
+                state.value = current.copy(
+                    specialKeySelectMode = true,
+                    specialKeyCheckedIndexes = emptySet(),
+                    specialKeyReorderMode = false,
+                    specialKeyPickedIndex = -1
+                )
+                return@let
+            }
+            state.value = current.copy(
+                specialKeySelectMode = !current.specialKeySelectMode,
+                specialKeyCheckedIndexes = emptySet()
+            )
+        }
+    }
+
+    private fun cancelSpecialKeySelect() {
+        composeUiState?.let { state ->
+            val current = state.value
+            if (current.specialKeyCheckedIndexes.isNotEmpty()) {
+                state.value = current.copy(specialKeyCheckedIndexes = emptySet())
+            } else {
+                state.value = current.copy(specialKeySelectMode = false)
+            }
+        }
+    }
+
+    private fun toggleSpecialKeyCheck(index: Int) {
+        composeUiState?.let { state ->
+            val current = state.value
+            val checked = current.specialKeyCheckedIndexes
+            val next = if (index in checked) checked - index else checked + index
+            state.value = current.copy(specialKeyCheckedIndexes = next)
+        }
+    }
+
+    private fun selectAllSpecialKeys() {
+        composeUiState?.let { state ->
+            val current = state.value
+            val keys = current.customKeys
+            val checked = current.specialKeyCheckedIndexes
+            val next = if (keys.isNotEmpty() && checked.size == keys.size) {
+                emptySet()
+            } else {
+                keys.indices.toSet()
+            }
+            state.value = current.copy(specialKeyCheckedIndexes = next)
+        }
+    }
+
+    private fun deleteCheckedSpecialKeys() {
+        composeUiState?.let { state ->
+            val current = state.value
+            val checked = current.specialKeyCheckedIndexes
+            if (checked.isEmpty()) return@let
+            val updated = current.customKeys
+                .filterIndexed { index, _ -> index !in checked }
+                .toMutableList()
+            if (persistSpecialKeys(updated)) {
+                // persist 内部已刷新 state，必须基于最新状态清除勾选，否则会复活已删除项。
+                state.value = state.value.copy(
+                    specialKeySelectMode = false,
+                    specialKeyCheckedIndexes = emptySet()
+                )
+                Toast.makeText(
+                    game,
+                    game.getString(R.string.special_key_delete_success, checked.size),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    private fun pickSpecialKey(index: Int) {
+        composeUiState?.let { state ->
+            state.value = state.value.copy(specialKeyPickedIndex = index)
+        }
+    }
+
+    private fun moveSpecialKey(from: Int, to: Int) {
+        val keys = composeUiState?.value?.customKeys ?: return
+        if (from !in keys.indices || to !in keys.indices || from == to) return
+        val updated = keys.toMutableList().apply { add(to, removeAt(from)) }
+        // 拖动过程只更新内存预览，松手/放置后统一落盘（commitSpecialKeys）。
+        // 拾取索引必须跟随到新位置，否则下一次换位会从旧格子起算导致瞬移。
+        previewSpecialKeys(updated)
+        composeUiState?.let { state ->
+            state.value = state.value.copy(specialKeyPickedIndex = to)
+        }
+    }
+
+    private fun specialKeyTileTap(index: Int) {
+        composeUiState?.let { state ->
+            val current = state.value
+            if (!current.specialKeyReorderMode) return@let
+            val picked = current.specialKeyPickedIndex
+            when {
+                picked == -1 -> state.value = current.copy(specialKeyPickedIndex = index)
+                picked == index -> state.value = current.copy(specialKeyPickedIndex = -1)
+                else -> {
+                    moveSpecialKey(picked, index)
+                    state.value = state.value.copy(specialKeyPickedIndex = index)
+                }
+            }
+        }
+    }
+
+    private fun persistSpecialKeys(updated: List<CustomKeyData>): Boolean {
+        pendingSpecialKeys = null
+        if (!CustomKeyRepository.save(game, updated)) {
+            Toast.makeText(game, R.string.toast_save_failed, Toast.LENGTH_SHORT).show()
+            return false
+        }
+        refreshComposeCustomKeys()
         return true
     }
 
-    private fun saveCustomKey(name: String, keysString: String) {
-        val preferences = game.getSharedPreferences(PREF_NAME, Activity.MODE_PRIVATE)
-        val value = preferences.getString(KEY_NAME, "{\"data\":[]}") ?: "{\"data\":[]}"
-
-        try {
-            val keyParts = keysString.split(",")
-            val keyCodesArray = JSONArray()
-            for (part in keyParts) {
-                val trimmedPart = part.trim()
-                if (!trimmedPart.startsWith("0x")) {
-                    Toast.makeText(game, R.string.toast_key_code_format_error, Toast.LENGTH_LONG).show()
-                    return
-                }
-                keyCodesArray.put(trimmedPart)
-            }
-
-            val root = JSONObject(value)
-            val dataArray = root.getJSONArray("data")
-
-            val newKeyEntry = JSONObject()
-            newKeyEntry.put("name", name)
-            newKeyEntry.put("data", keyCodesArray)
-            dataArray.put(newKeyEntry)
-
-            preferences.edit { putString(KEY_NAME, root.toString()) }
-
-            Toast.makeText(game, game.getString(R.string.toast_custom_key_saved, name), Toast.LENGTH_SHORT).show()
-            refreshComposeCustomKeys()
-        } catch (e: Exception) {
-            LimeLog.warning("Exception while saving custom key${e.message}")
-            Toast.makeText(game, R.string.toast_save_failed, Toast.LENGTH_SHORT).show()
+    /** 拖动期间的顺序只改内存预览，由 commitSpecialKeys 统一落盘。 */
+    private fun previewSpecialKeys(updated: List<CustomKeyData>) {
+        pendingSpecialKeys = updated
+        composeUiState?.let { state ->
+            state.value = state.value.copy(customKeys = updated)
         }
     }
 
-    private fun showAddCustomKeyDialog() {
+    private fun commitSpecialKeys() {
+        val pending = pendingSpecialKeys ?: return
+        pendingSpecialKeys = null
+        if (!CustomKeyRepository.save(game, pending)) {
+            Toast.makeText(game, R.string.toast_save_failed, Toast.LENGTH_SHORT).show()
+        }
+        refreshComposeCustomKeys()
+    }
+
+    private fun editSpecialKey(index: Int) {
+        commitSpecialKeys()
+        val key = getSavedCustomKeys().getOrNull(index) ?: return
+        showAddCustomKeyDialog(existingIndex = index, existing = key)
+    }
+
+    private fun removeSpecialKeyAt(index: Int) {
+        commitSpecialKeys()
+        val keys = getSavedCustomKeys()
+        val key = keys.getOrNull(index) ?: return
+        val updated = keys.toMutableList().apply { removeAt(index) }
+        if (persistSpecialKeys(updated)) {
+            Toast.makeText(
+                game,
+                game.getString(R.string.special_key_key_removed, key.name),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    /** 将编辑对话框收集的 Android 键码 tag 映射为 Windows 键码串；任一键码无法映射时返回 null。 */
+    private fun mapAndroidTagToWindows(tag: String): String? {
+        val rawParts = tag.split(",").filter { it.isNotBlank() }
+        if (rawParts.isEmpty()) return null
+        val mapped = mutableListOf<String>()
+        for (part in rawParts) {
+            val code = part.trim().toIntOrNull() ?: return null
+            val windowsCode = KeyCodeMapper.getWindowsKeyCode(code) ?: return null
+            mapped.add(windowsCode)
+        }
+        return mapped.joinToString(",")
+    }
+
+    private fun parseWindowsKeyCodes(windowsCodes: String): ShortArray =
+        windowsCodes.split(",")
+            .filter { it.isNotBlank() }
+            .map { it.trim().substring(2).toInt(16).toShort() }
+            .toShortArray()
+
+    private fun appendSpecialKey(name: String, shortLabel: String?, keys: ShortArray) {
+        val updated = getSavedCustomKeys().toMutableList()
+        updated.add(CustomKeyData(name, keys, shortLabel))
+        if (persistSpecialKeys(updated)) {
+            Toast.makeText(game, game.getString(R.string.toast_custom_key_saved, name), Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun updateSpecialKey(index: Int, name: String, shortLabel: String?, keys: ShortArray) {
+        val updated = getSavedCustomKeys().toMutableList()
+        if (index !in updated.indices) return
+        updated[index] = CustomKeyData(name, keys, shortLabel)
+        if (persistSpecialKeys(updated)) {
+            Toast.makeText(game, game.getString(R.string.toast_custom_key_saved, name), Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun showAddCustomKeyDialog(
+        existingIndex: Int = -1,
+        existing: CustomKeyData? = null
+    ) {
         val builder = AlertDialog.Builder(game, R.style.VirtualKeyboardDialogStyle)
 
         val dialogView = LayoutInflater.from(game).inflate(R.layout.dialog_add_custom_key, null)
@@ -2217,30 +2624,12 @@ class GameMenu(
 
         val dialogContent = dialogView.findViewById<LinearLayout>(R.id.dialog_content)
         val nameInput = dialogView.findViewById<EditText>(R.id.edit_text_key_name)
+        val shortLabelInput = dialogView.findViewById<EditText>(R.id.edit_text_key_short_label)
         val keysDisplay = dialogView.findViewById<TextView>(R.id.text_view_key_codes)
         val clearButton = dialogView.findViewById<Button>(R.id.button_clear_keys)
         val closeButton = dialogView.findViewById<Button>(R.id.button_close_dialog)
         val saveButton = dialogView.findViewById<Button>(R.id.button_save_key)
-        var nameEditing = false
-
-        fun leaveNameEditing() {
-            if (!nameEditing) return
-            nameEditing = false
-            val inputMethodManager = game.getSystemService(Context.INPUT_METHOD_SERVICE)
-                as? InputMethodManager
-            inputMethodManager?.hideSoftInputFromWindow(nameInput.windowToken, 0)
-        }
-
-        fun enterNameEditing() {
-            nameEditing = true
-            nameInput.requestFocus()
-            nameInput.setSelection(nameInput.text.length)
-            nameInput.post {
-                val inputMethodManager = game.getSystemService(Context.INPUT_METHOD_SERVICE)
-                    as? InputMethodManager
-                inputMethodManager?.showSoftInput(nameInput, InputMethodManager.SHOW_IMPLICIT)
-            }
-        }
+        val nameEditor = CustomKeyNameEditor(nameInput)
 
         val dialog = builder.create()
         dialog.window?.apply {
@@ -2253,8 +2642,8 @@ class GameMenu(
             val editingDismissKey = keyCode == KeyEvent.KEYCODE_BACK ||
                 keyCode == KeyEvent.KEYCODE_ESCAPE ||
                 keyCode == KeyEvent.KEYCODE_BUTTON_B
-            if (nameEditing && editingDismissKey) {
-                if (event.action == KeyEvent.ACTION_UP) leaveNameEditing()
+            if (nameEditor.isEditing && editingDismissKey) {
+                if (event.action == KeyEvent.ACTION_UP) nameEditor.leave()
                 event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP
             } else if (UiDismissKeyHandler.handle(event.action, keyCode, dialog::cancel)) {
                 true
@@ -2267,10 +2656,6 @@ class GameMenu(
         }
 
         closeButton?.setOnClickListener { dialog.dismiss() }
-        nameInput.setOnClickListener { enterNameEditing() }
-        nameInput.setOnFocusChangeListener { _, hasFocus ->
-            if (!hasFocus) leaveNameEditing()
-        }
 
         // 点击背景关闭对话框
         if (dialogView is FrameLayout) {
@@ -2285,11 +2670,39 @@ class GameMenu(
         keysDisplay.tag = ""
         keysDisplay.text = ""
         keysDisplay.setHint(R.string.dialog_hint_key_codes)
+        var keysClearedByUser = false
+
+        // 编辑模式：回填名称、短标题和按键显示；无法反查的键码通过保留机制原样持久化。
+        var preservedKeys: ShortArray? = null
+        var initialTag = ""
+        if (existing != null) {
+            nameInput.setText(existing.name)
+            shortLabelInput?.setText(existing.shortLabel.orEmpty())
+            val tagParts = existing.keys.map { code ->
+                KeyCodeMapper.androidKeyCodeForWindowsCode(SpecialKeyLabeler.windowsHex(code))
+                    ?.toString()
+            }.filterNotNull()
+            initialTag = tagParts.joinToString(",")
+            keysDisplay.tag = initialTag
+            keysDisplay.text = existing.keys.joinToString(" + ") { code ->
+                val hex = SpecialKeyLabeler.windowsHex(code)
+                KeyCodeMapper.displayNameForWindowsCode(hex) ?: hex
+            }
+            preservedKeys = existing.keys
+            dialogView.findViewById<TextView>(R.id.text_view_custom_key_title)?.setText(
+                R.string.dialog_title_edit_custom_key
+            )
+            // 二次编辑提示：不修改按键组合时，原有键码原样保留。
+            dialogView.findViewById<TextView>(R.id.text_view_custom_key_hint)?.setText(
+                R.string.special_key_edit_hint
+            )
+        }
 
         // 清空按钮
         clearButton?.setOnClickListener {
             keysDisplay.tag = ""
             keysDisplay.text = ""
+            if (existing != null) keysClearedByUser = true
         }
 
         val keyboardDrawing = dialogView.findViewById<ViewGroup>(R.id.keyboard_drawing)
@@ -2314,10 +2727,10 @@ class GameMenu(
                     "$currentText + $displayName"
                 }
             },
-            externalViews = listOfNotNull(saveButton, closeButton, nameInput, clearButton),
+            externalViews = listOfNotNull(saveButton, closeButton, nameInput, clearButton, shortLabelInput),
             editableView = nameInput,
-            isEditing = { nameEditing },
-            onEnterEditing = ::enterNameEditing
+            isEditing = { nameEditor.isEditing },
+            onEnterEditing = nameEditor::enter
         )
 
         // 保存按钮事件
@@ -2326,28 +2739,39 @@ class GameMenu(
                 nameInput.text.toString(),
                 keysDisplay.text.toString()
             )
-            val androidKeyCodesStr = keysDisplay.tag.toString()
+            val shortLabel = shortLabelInput?.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+            val tag = keysDisplay.tag.toString()
 
-            if (name.isEmpty() || androidKeyCodesStr.isEmpty()) {
+            if (name.isEmpty() || (tag.isBlank() && preservedKeys == null)) {
                 Toast.makeText(game, R.string.toast_name_and_codes_cannot_be_empty, Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
 
-            val androidCodes = androidKeyCodesStr.split(",")
-            val windowsCodesBuilder = StringBuilder()
-            for (i in androidCodes.indices) {
-                try {
-                    val code = androidCodes[i].toInt()
-                    val windowsCode = KeyCodeMapper.getWindowsKeyCode(code)
-                        ?: throw NullPointerException()
-                    windowsCodesBuilder.append(windowsCode)
-                    if (i < androidCodes.size - 1) windowsCodesBuilder.append(",")
-                } catch (_: Exception) {
-                    Toast.makeText(game, game.getString(R.string.error_invalid_key_code), Toast.LENGTH_LONG).show()
-                    return@setOnClickListener
-                }
+            if (existing != null && preservedKeys != null && tag == initialTag) {
+                // 按键组合未修改：保留原始键码（包括无法反查的键码）。
+                updateSpecialKey(existingIndex, name, shortLabel, preservedKeys)
+                dialog.dismiss()
+                return@setOnClickListener
             }
-            saveCustomKey(name, windowsCodesBuilder.toString())
+
+            val windowsCodes = mapAndroidTagToWindows(tag)
+            if (windowsCodes == null) {
+                Toast.makeText(game, game.getString(R.string.error_invalid_key_code), Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+            val newWindowsList = windowsCodes.split(",").filter { it.isNotBlank() }
+            val keys = if (existing != null && preservedKeys != null && !keysClearedByUser) {
+                // 用户修改组合时，无法反查的原始键码按原位置保留，
+                // 可映射部分整体替换为用户新选的序列。
+                mergeUnmappedKeyCodes(preservedKeys, newWindowsList)
+            } else {
+                parseWindowsKeyCodes(windowsCodes)
+            }
+            if (existing != null) {
+                updateSpecialKey(existingIndex, name, shortLabel, keys)
+            } else {
+                appendSpecialKey(name, shortLabel, keys)
+            }
             dialog.dismiss()
         }
 
@@ -2359,53 +2783,491 @@ class GameMenu(
     }
 
     private fun showDeleteKeysDialog() {
-        val preferences = game.getSharedPreferences(PREF_NAME, Activity.MODE_PRIVATE)
-        val value = preferences.getString(KEY_NAME, "")
-
-        if (value.isNullOrEmpty()) {
+        commitSpecialKeys()
+        val keys = getSavedCustomKeys()
+        if (keys.isEmpty()) {
             Toast.makeText(game, R.string.toast_no_custom_keys_to_delete, Toast.LENGTH_SHORT).show()
             return
         }
 
+        registerChildDialog(AppActionSheet.showMultiSelect(
+            context = game,
+            title = getString(R.string.dialog_title_select_keys_to_delete),
+            actions = keys.mapIndexed { index, key ->
+                AppActionSheet.Action(id = index, title = key.name, checked = false)
+            },
+            confirmLabel = getString(R.string.dialog_button_delete),
+            cancelLabel = getString(R.string.dialog_button_cancel),
+            minimumSelectionCount = 1,
+            onConfirm = { selected ->
+                val updated = keys.filterIndexed { index, _ -> index !in selected }.toMutableList()
+                persistSpecialKeys(updated)
+                Toast.makeText(game, R.string.toast_selected_keys_deleted, Toast.LENGTH_SHORT).show()
+            },
+            forceInitialFocus = true
+        ))
+    }
+
+    // --- 特殊按键导入 / 分享 ---
+
+    private fun showSpecialKeyImportDialog() {
+        registerChildDialog(AppActionSheet.show(
+            context = game,
+            title = getString(R.string.special_key_import_title),
+            actions = listOf(
+                AppActionSheet.Action(
+                    id = SPECIAL_KEY_IMPORT_SCAN_ID,
+                    title = getString(R.string.special_key_import_scan)
+                ),
+                AppActionSheet.Action(
+                    id = SPECIAL_KEY_IMPORT_IMAGE_ID,
+                    title = getString(R.string.special_key_import_gallery)
+                ),
+                AppActionSheet.Action(
+                    id = SPECIAL_KEY_IMPORT_PASTE_ID,
+                    title = getString(R.string.special_key_import_paste)
+                )
+            ),
+            onAction = { action ->
+                when (action.id) {
+                    SPECIAL_KEY_IMPORT_SCAN_ID -> startSpecialKeyQrScan()
+                    SPECIAL_KEY_IMPORT_IMAGE_ID -> startSpecialKeyImagePick()
+                    SPECIAL_KEY_IMPORT_PASTE_ID -> showSpecialKeyPasteDialog()
+                }
+            }
+        ))
+    }
+
+    private fun startSpecialKeyQrScan() {
         try {
-            val root = JSONObject(value)
-            val dataArray = root.optJSONArray("data")
-
-            if (dataArray == null || dataArray.length() == 0) {
-                Toast.makeText(game, R.string.toast_no_custom_keys_to_delete, Toast.LENGTH_SHORT).show()
-                return
-            }
-
-            val keyNames = mutableListOf<String>()
-            for (i in 0 until dataArray.length()) {
-                keyNames.add(dataArray.getJSONObject(i).optString("name"))
-            }
-            registerChildDialog(AppActionSheet.showMultiSelect(
-                context = game,
-                title = getString(R.string.dialog_title_select_keys_to_delete),
-                actions = keyNames.mapIndexed { index, name ->
-                    AppActionSheet.Action(id = index, title = name, checked = false)
-                },
-                confirmLabel = getString(R.string.dialog_button_delete),
-                cancelLabel = getString(R.string.dialog_button_cancel),
-                minimumSelectionCount = 1,
-                onConfirm = { selectedIds ->
-                    try {
-                        selectedIds.sortedDescending().forEach(dataArray::remove)
-                        root.put("data", dataArray)
-                        preferences.edit { putString(KEY_NAME, root.toString()) }
-                        Toast.makeText(game, R.string.toast_selected_keys_deleted, Toast.LENGTH_SHORT).show()
-                        refreshComposeCustomKeys()
-                    } catch (e: Exception) {
-                        LimeLog.warning("Exception while deleting keys${e.message}")
-                        Toast.makeText(game, R.string.toast_delete_failed, Toast.LENGTH_SHORT).show()
-                    }
-                },
-                forceInitialFocus = true
-            ))
+            val integrator = IntentIntegrator(game)
+            integrator.setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
+            integrator.setPrompt(getString(R.string.qr_scan_prompt))
+            integrator.setBeepEnabled(false)
+            integrator.setOrientationLocked(false)
+            integrator.initiateScan()
         } catch (e: Exception) {
-            LimeLog.warning("Exception while loading key list${e.message}")
-            Toast.makeText(game, R.string.toast_load_key_list_failed, Toast.LENGTH_SHORT).show()
+            LimeLog.warning("Failed to start special key QR scan: ${e.message}")
+            Toast.makeText(game, R.string.special_key_import_invalid, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun startSpecialKeyImagePick() {
+        try {
+            val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "image/*"
+            }
+            game.startActivityForResult(intent, SPECIAL_KEY_IMAGE_PICK_REQUEST)
+        } catch (e: Exception) {
+            LimeLog.warning("Failed to start special key image pick: ${e.message}")
+            Toast.makeText(game, R.string.special_key_import_invalid, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** Game.onActivityResult 转发入口：处理扫码与相册选图的导入结果。 */
+    fun handleExternalActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        if (requestCode == IntentIntegrator.REQUEST_CODE) {
+            val result = IntentIntegrator.parseActivityResult(requestCode, resultCode, data)
+            val contents = result?.contents
+            if (!contents.isNullOrEmpty()) {
+                importSpecialKeyPack(contents)
+            }
+            return true
+        }
+        if (requestCode == SPECIAL_KEY_IMAGE_PICK_REQUEST) {
+            data?.data?.let { decodeSpecialKeyQrFromImage(it) }
+            return true
+        }
+        return false
+    }
+
+    private fun decodeSpecialKeyQrFromImage(uri: Uri) {
+        Thread {
+            val text = runCatching { decodeQrTextFromUri(uri) }
+                .onFailure { LimeLog.warning("Failed to decode special key QR image: ${it.message}") }
+                .getOrNull()
+            handler.post {
+                if (text.isNullOrEmpty()) {
+                    Toast.makeText(game, R.string.special_key_import_invalid, Toast.LENGTH_SHORT).show()
+                } else {
+                    importSpecialKeyPack(text)
+                }
+            }
+        }.start()
+    }
+
+    private fun decodeQrTextFromUri(uri: Uri): String? {
+        val resolver = game.contentResolver
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        // inJustDecodeBounds 下 decodeStream 返回 null 属正常行为，
+        // 必须区分“输入流不存在”与“仅读取尺寸”。
+        val boundsStream = resolver.openInputStream(uri) ?: return null
+        boundsStream.use {
+            BitmapFactory.decodeStream(it, null, bounds)
+        }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sampleSize = 1
+        while (bounds.outWidth / sampleSize > 1024 || bounds.outHeight / sampleSize > 1024) {
+            sampleSize *= 2
+        }
+        val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        val bitmap = resolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, options)
+        } ?: return null
+        val pixels = IntArray(bitmap.width * bitmap.height)
+        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        val source = com.google.zxing.RGBLuminanceSource(bitmap.width, bitmap.height, pixels)
+        val reader = MultiFormatReader()
+        val hints = mapOf(DecodeHintType.TRY_HARDER to true)
+        return try {
+            reader.decode(BinaryBitmap(HybridBinarizer(source)), hints).text
+        } catch (_: NotFoundException) {
+            try {
+                reader.decode(BinaryBitmap(HybridBinarizer(source.rotateCounterClockwise())), hints).text
+            } catch (_: NotFoundException) {
+                null
+            }
+        } finally {
+            reader.reset()
+        }
+    }
+
+    private fun showSpecialKeyPasteDialog() {
+        val input = EditText(game).apply {
+            hint = getString(R.string.special_key_import_paste_hint)
+            minLines = 3
+            setSingleLine(false)
+        }
+        val container = FrameLayout(game).apply {
+            setPadding(48, 24, 48, 12)
+            addView(input)
+        }
+        val dialog = AlertDialog.Builder(game, R.style.VirtualKeyboardDialogStyle)
+            .setTitle(R.string.special_key_import_paste)
+            .setView(container)
+            .setPositiveButton(R.string.game_menu_ok) { _, _ ->
+                importSpecialKeyPack(input.text.toString())
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        dialog.setOnShowListener { AppDialogStyler.styleAlertDialog(dialog, game) }
+        dialog.show()
+        registerChildDialog(dialog)
+    }
+
+    fun importSpecialKeyPack(text: String) {
+        when (val result = SpecialKeyShareCodec.decode(text)) {
+            is SpecialKeyShareCodec.DecodeResult.Success ->
+                showSpecialKeyImportPreview(result.pack)
+            is SpecialKeyShareCodec.DecodeResult.Failure ->
+                Toast.makeText(game, result.errorMessageRes, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun showSpecialKeyImportPreview(pack: SpecialKeyShareCodec.SharePack) {
+        val previewActions = pack.items.mapIndexed { index, item ->
+            AppActionSheet.Action(
+                id = index,
+                title = item.name,
+                description = specialKeyItemSummary(item),
+                enabled = false
+            )
+        }
+        // 预览与导入方式合并在同一个弹层，减少弹窗层级。
+        registerChildDialog(AppActionSheet.show(
+            context = game,
+            title = pack.name.ifBlank { getString(R.string.special_key_import_preview_title) },
+            subtitle = game.getString(R.string.special_key_import_preview_count, pack.items.size),
+            actions = previewActions + listOf(
+                AppActionSheet.Action(
+                    id = SPECIAL_KEY_IMPORT_MERGE_ID,
+                    title = getString(R.string.special_key_import_merge),
+                    description = getString(R.string.special_key_import_merge_description)
+                ),
+                AppActionSheet.Action(
+                    id = SPECIAL_KEY_IMPORT_UPDATE_ID,
+                    title = getString(R.string.special_key_import_update),
+                    description = getString(R.string.special_key_import_update_description)
+                ),
+                AppActionSheet.Action(
+                    id = SPECIAL_KEY_IMPORT_DUPLICATE_ID,
+                    title = getString(R.string.special_key_import_duplicate),
+                    description = getString(R.string.special_key_import_duplicate_description)
+                ),
+                AppActionSheet.Action(
+                    id = SPECIAL_KEY_IMPORT_REPLACE_ID,
+                    title = getString(R.string.special_key_import_replace),
+                    description = getString(R.string.special_key_import_replace_description),
+                    destructive = true
+                )
+            ),
+            onAction = { action ->
+                when (action.id) {
+                    SPECIAL_KEY_IMPORT_MERGE_ID -> applySpecialKeyPack(pack, SPECIAL_KEY_IMPORT_MERGE_ID)
+                    SPECIAL_KEY_IMPORT_UPDATE_ID -> applySpecialKeyPack(pack, SPECIAL_KEY_IMPORT_UPDATE_ID)
+                    SPECIAL_KEY_IMPORT_DUPLICATE_ID -> applySpecialKeyPack(pack, SPECIAL_KEY_IMPORT_DUPLICATE_ID)
+                    SPECIAL_KEY_IMPORT_REPLACE_ID -> showSpecialKeyReplaceConfirm(pack)
+                }
+            }
+        ))
+    }
+
+    private fun specialKeyItemSummary(item: SpecialKeyShareCodec.ShareItem): String {
+        val summary = item.keys.joinToString("+") { code ->
+            KeyCodeMapper.displayNameForWindowsCode(code) ?: code
+        }
+        return item.shortLabel?.takeIf { it.isNotBlank() } ?: summary
+    }
+
+    private fun showSpecialKeyReplaceConfirm(pack: SpecialKeyShareCodec.SharePack) {
+        registerChildDialog(AppActionSheet.show(
+            context = game,
+            title = getString(R.string.special_key_import_replace_confirm_title),
+            actions = listOf(
+                AppActionSheet.Action(
+                    id = SPECIAL_KEY_IMPORT_REPLACE_ID,
+                    title = getString(R.string.special_key_import_replace_confirm),
+                    destructive = true
+                )
+            ),
+            onAction = { action ->
+                if (action.id == SPECIAL_KEY_IMPORT_REPLACE_ID) {
+                    applySpecialKeyPack(pack, SPECIAL_KEY_IMPORT_REPLACE_ID)
+                }
+            }
+        ))
+    }
+
+    private fun applySpecialKeyPack(pack: SpecialKeyShareCodec.SharePack, strategy: Int) {
+        val existing = getSavedCustomKeys().toMutableList()
+        val converted = pack.items.map { item ->
+            CustomKeyData(
+                name = item.name,
+                keys = ShortArray(item.keys.size) { index ->
+                    item.keys[index].substring(2).toInt(16).toShort()
+                },
+                shortLabel = item.shortLabel
+            )
+        }
+
+        fun signature(key: CustomKeyData): String =
+            key.name.lowercase() + ":" + key.keys.joinToString(",") {
+                SpecialKeyLabeler.windowsHex(it)
+            }
+
+        var added = 0
+        var updatedCount = 0
+        when (strategy) {
+            SPECIAL_KEY_IMPORT_MERGE_ID -> {
+                converted.forEach { item ->
+                    if (existing.none { signature(it) == signature(item) }) {
+                        existing.add(item)
+                        added++
+                    }
+                }
+            }
+            SPECIAL_KEY_IMPORT_UPDATE_ID -> {
+                converted.forEach { item ->
+                    val index = existing.indexOfFirst { signature(it) == signature(item) }
+                    if (index >= 0) {
+                        existing[index] = item
+                        updatedCount++
+                    } else {
+                        existing.add(item)
+                        added++
+                    }
+                }
+            }
+            SPECIAL_KEY_IMPORT_DUPLICATE_ID -> {
+                existing.addAll(converted)
+                added = converted.size
+            }
+            SPECIAL_KEY_IMPORT_REPLACE_ID -> {
+                existing.clear()
+                existing.addAll(converted)
+                added = converted.size
+            }
+        }
+        if (!CustomKeyRepository.save(game, existing)) {
+            Toast.makeText(game, R.string.toast_save_failed, Toast.LENGTH_SHORT).show()
+            return
+        }
+        refreshComposeCustomKeys()
+        Toast.makeText(
+            game,
+            game.getString(R.string.special_key_import_result, added, updatedCount),
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun showSpecialKeyShareSelection(keys: List<CustomKeyData>) {
+        if (keys.isEmpty()) {
+            Toast.makeText(game, R.string.special_key_empty_hint, Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (keys.size > SpecialKeyShareCodec.MAX_ITEMS) {
+            // 超出分享包容量时禁止导出，避免导出后无法导入。
+            Toast.makeText(game, R.string.special_key_import_invalid_count, Toast.LENGTH_LONG).show()
+            return
+        }
+        // 直接进入勾选（默认全选），确认后生成二维码，减少一层弹窗。
+        registerChildDialog(AppActionSheet.showMultiSelect(
+            context = game,
+            title = getString(R.string.special_key_share_selected),
+            actions = keys.mapIndexed { index, key ->
+                AppActionSheet.Action(id = index, title = key.name, checked = true)
+            },
+            confirmLabel = getString(R.string.game_menu_ok).trim(),
+            cancelLabel = getString(R.string.game_menu_cancel).trim(),
+            minimumSelectionCount = 1,
+            onConfirm = { selected ->
+                if (selected.size > SpecialKeyShareCodec.MAX_ITEMS) {
+                    Toast.makeText(game, R.string.special_key_import_invalid_count, Toast.LENGTH_LONG).show()
+                    return@showMultiSelect
+                }
+                val chosen = keys.filterIndexed { index, _ -> index in selected }
+                showSpecialKeyQrDialog(specialKeyPackFor(chosen))
+            },
+            forceInitialFocus = true
+        ))
+    }
+
+    private fun specialKeyPackFor(keys: List<CustomKeyData>): SpecialKeyShareCodec.SharePack =
+        SpecialKeyShareCodec.SharePack(
+            name = getString(R.string.special_key_pack_default_name),
+            items = keys.map { key ->
+                SpecialKeyShareCodec.ShareItem(
+                    name = key.name,
+                    shortLabel = key.shortLabel,
+                    keys = key.keys.map { SpecialKeyLabeler.windowsHex(it) }
+                )
+            }
+        )
+
+    private fun showSpecialKeyQrDialog(pack: SpecialKeyShareCodec.SharePack) {
+        val uri = SpecialKeyShareCodec.toQrUri(pack)
+        if (uri == null) {
+            copySpecialKeyImportText(pack)
+            Toast.makeText(game, R.string.special_key_share_qr_too_large, Toast.LENGTH_LONG).show()
+            return
+        }
+        val bitmap = createSpecialKeyQrBitmap(uri)
+        val metrics = game.resources.displayMetrics
+        val qrSizePx = minOf(
+            metrics.widthPixels - (96 * metrics.density).toInt(),
+            (260 * metrics.density).toInt()
+        ).coerceAtLeast((200 * metrics.density).toInt())
+        val image = ImageView(game).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                qrSizePx,
+                qrSizePx
+            )
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setImageBitmap(bitmap)
+            contentDescription = getString(R.string.special_key_share_qr_title)
+        }
+
+        fun actionButton(labelRes: Int, onClick: () -> Unit) = Button(game).apply {
+            setText(labelRes)
+            setBackgroundResource(R.drawable.app_button_background)
+            setTextColor(android.graphics.Color.WHITE)
+            isAllCaps = false
+            setOnClickListener { onClick() }
+        }
+
+        val buttons = LinearLayout(game).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER
+            setPadding(0, 24, 0, 0)
+            addView(
+                actionButton(R.string.special_key_save_image) {
+                    SpecialKeyQrSaver(game, bitmap).save()
+                },
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            addView(
+                actionButton(R.string.special_key_share_image) {
+                    shareSpecialKeyQrImage(bitmap)
+                },
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            addView(
+                actionButton(R.string.special_key_copy_text) {
+                    copySpecialKeyImportText(pack)
+                },
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            )
+        }
+        val content = LinearLayout(game).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 24, 48, 24)
+            addView(image)
+            addView(buttons)
+        }
+        val dialog = AlertDialog.Builder(game, R.style.AppDialogStyle)
+            .setTitle(R.string.special_key_share_qr_title)
+            .setView(content)
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        dialog.setOnShowListener { AppDialogStyler.styleAlertDialog(dialog, game) }
+        dialog.show()
+        registerChildDialog(dialog)
+    }
+
+    private fun createSpecialKeyQrBitmap(content: String): Bitmap {
+        val size = SPECIAL_KEY_QR_SIZE_PX
+        val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, size, size)
+        val pixels = IntArray(size * size)
+        for (y in 0 until size) {
+            val offset = y * size
+            for (x in 0 until size) {
+                pixels[offset + x] =
+                    if (matrix[x, y]) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+            }
+        }
+        return Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).apply {
+            setPixels(pixels, 0, size, 0, 0, size, size)
+        }
+    }
+
+    private fun shareSpecialKeyQrImage(bitmap: Bitmap) {
+        try {
+            val shareDir = java.io.File(game.cacheDir, "special_keys")
+            if (!shareDir.exists()) shareDir.mkdirs()
+            val imageFile = java.io.File(
+                shareDir,
+                "special-keys-qr-${System.currentTimeMillis()}.png"
+            )
+            imageFile.outputStream().use {
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+            val uri = androidx.core.content.FileProvider.getUriForFile(
+                game,
+                "${game.packageName}.special_key_fileprovider",
+                imageFile
+            )
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "image/png"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            game.startActivity(Intent.createChooser(intent, getString(R.string.special_key_share_image)))
+        } catch (e: Exception) {
+            LimeLog.warning("Failed to share special key QR: ${e.message}")
+            Toast.makeText(game, R.string.special_key_qr_save_failed, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun copySpecialKeyImportText(pack: SpecialKeyShareCodec.SharePack) {
+        try {
+            val clipboard = game.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(
+                ClipData.newPlainText("special_keys", SpecialKeyShareCodec.encodeJson(pack))
+            )
+            Toast.makeText(game, R.string.special_key_text_copied, Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            LimeLog.warning("Failed to copy special key pack: ${e.message}")
         }
     }
 
@@ -2432,6 +3294,11 @@ class GameMenu(
         normalOptions.add(MenuOption(getString(R.string.game_menu_toggle_host_keyboard), true,
             { sendKeys(shortArrayOf(KeyboardTranslator.VK_LWIN.s(), KeyboardTranslator.VK_LCONTROL.s(), KeyboardTranslator.VK_O.s())) },
             "game_menu_toggle_host_keyboard", true))
+
+        normalOptions.add(MenuOption(getString(R.string.game_menu_send_keys),
+            false, { showSpecialKeysMenu() }, "game_menu_send_keys", isShowIcon = true, isKeepDialog = true,
+            showChevron = true
+        ))
 
         normalOptions.add(MenuOption(
             label = getString(R.string.game_menu_control).trim(),
@@ -2479,24 +3346,14 @@ class GameMenu(
         normalOptions.add(MenuOption(
             label = getString(R.string.game_menu_toggle_performance_overlay).trim(),
             isWithGameFocus = false,
-            runnable = null,
+            runnable = Runnable { showPerformancePage() },
             iconKey = "game_menu_toggle_performance_overlay",
             isShowIcon = true,
             isKeepDialog = true,
+            showChevron = true,
+            focusKey = PERF_ENTRY_FOCUS_KEY,
             inlineControl = InlineControl.Segmented(buildPerformanceOverlaySegments())
         ))
-
-        if (game.performanceOverlayMode != Game.PerformanceOverlayMode.HIDDEN) {
-            normalOptions.add(MenuOption(
-                label = getString(R.string.game_menu_perf_overlay_style).trim(),
-                isWithGameFocus = false,
-                runnable = null,
-                iconKey = "game_menu_perf_overlay_style",
-                isShowIcon = true,
-                isKeepDialog = true,
-                inlineControl = InlineControl.Segmented(buildPerfOverlayStyleSegments())
-            ))
-        }
 
         if (game.prefConfig.onscreenController) {
             normalOptions.add(MenuOption(
@@ -2509,11 +3366,6 @@ class GameMenu(
                 inlineControl = InlineControl.Toggle(game.isVirtualControllerVisible())
             ))
         }
-
-        normalOptions.add(MenuOption(getString(R.string.game_menu_send_keys),
-            false, { showSpecialKeysMenu() }, "game_menu_send_keys", isShowIcon = true, isKeepDialog = true,
-            showChevron = true
-        ))
 
         if (game.prefConfig.enableMic) {
             normalOptions.add(MenuOption(getString(R.string.mic_button), false,
@@ -2575,6 +3427,147 @@ class GameMenu(
         }
     }
 
+    internal fun showPerformancePage() {
+        showSubMenu(
+            getString(R.string.game_menu_toggle_performance_overlay),
+            buildPerformancePageOptions().toTypedArray(),
+            GameMenuPageLayout.PERF_OVERLAY
+        )
+    }
+
+    private fun showPerformanceMetricsPage() {
+        showSubMenu(
+            getString(R.string.game_menu_perf_metrics),
+            buildPerformanceMetricsOptions().toTypedArray(),
+            GameMenuPageLayout.PERF_METRICS
+        )
+    }
+
+    private fun refreshPerformancePage() {
+        composeUiState?.let { state ->
+            state.value = state.value.copy(options = buildPerformancePageOptions())
+        }
+    }
+
+    private fun refreshPerformanceMetricsPage() {
+        composeUiState?.let { state ->
+            state.value = state.value.copy(options = buildPerformanceMetricsOptions())
+        }
+    }
+
+    private fun buildPerformancePageOptions(): List<MenuOption> {
+        val gestureMode = game.perfOverlayGestureMode
+        return listOfNotNull(
+            MenuOption(
+                label = getString(R.string.game_menu_toggle_performance_overlay).trim(),
+                isWithGameFocus = false,
+                runnable = null,
+                iconKey = "game_menu_toggle_performance_overlay",
+                isShowIcon = true,
+                isKeepDialog = true,
+                tintIcon = true,
+                inlineControl = InlineControl.Segmented(
+                    buildPerformanceOverlaySegments(),
+                    maxWidth = 320.dp
+                ),
+                focusKey = PERF_MODE_FOCUS_KEY
+            ),
+            MenuOption(
+                label = getString(R.string.game_menu_perf_overlay_style),
+                isWithGameFocus = false,
+                runnable = null,
+                iconKey = "game_menu_perf_overlay_style",
+                isShowIcon = true,
+                isKeepDialog = true,
+                tintIcon = true,
+                inlineControl = InlineControl.Segmented(
+                    buildPerfOverlayStyleSegments(),
+                    maxWidth = 320.dp
+                ),
+                focusKey = PERF_STYLE_FOCUS_KEY
+            ),
+            MenuOption(
+                label = getString(R.string.game_menu_perf_gestures),
+                isWithGameFocus = false,
+                runnable = null,
+                iconKey = "game_menu_perf_gestures",
+                isShowIcon = true,
+                isKeepDialog = true,
+                tintIcon = true,
+                subtitle = if (gestureMode == com.limelight.perfhud.PerfOverlayGestures.CUSTOM)
+                    getString(R.string.game_menu_perf_gestures_custom) else null,
+                inlineControl = InlineControl.Segmented(
+                    listOf(
+                        com.limelight.perfhud.PerfOverlayGestures.FULL to R.string.game_menu_perf_gestures_full,
+                        com.limelight.perfhud.PerfOverlayGestures.LONG_ONLY to R.string.game_menu_perf_gestures_long_only
+                    ).map { (value, label) ->
+                        SegmentOption(getString(label), value == gestureMode,
+                            Runnable { game.setPerfOverlayGestureMode(value) })
+                    },
+                    maxWidth = 320.dp
+                )
+            ),
+            MenuOption(
+                label = getString(R.string.game_menu_perf_metrics),
+                isWithGameFocus = false,
+                runnable = Runnable { showPerformanceMetricsPage() },
+                iconKey = "game_menu_perf_metrics",
+                isShowIcon = true,
+                isKeepDialog = true,
+                tintIcon = true,
+                showChevron = true,
+                focusKey = PERF_METRICS_FOCUS_KEY
+            ),
+            if (game.isPerfOverlayMovable && game.hasCustomPerfOverlayPosition) MenuOption(
+                label = getString(R.string.game_menu_perf_position_reset),
+                isWithGameFocus = false,
+                runnable = Runnable {
+                    game.resetPerfOverlayPosition()
+                    composeUiState?.let { state ->
+                        state.value = state.value.copy(
+                            options = buildPerformancePageOptions(),
+                            initialFocusOptionKey = PERF_METRICS_FOCUS_KEY,
+                            pageFocusRequest = state.value.pageFocusRequest + 1
+                        )
+                    }
+                },
+                iconKey = "game_menu_perf_reset",
+                isShowIcon = true,
+                isKeepDialog = true,
+                tintIcon = true,
+                focusKey = PERF_POSITION_RESET_FOCUS_KEY
+            ) else null
+        )
+    }
+
+    private fun buildPerformanceMetricsOptions(): List<MenuOption> {
+        val selected = PerfOverlayDisplayItemsPreference.getSelectedItems(game)?.toSet()
+            ?: PerfOverlayDisplayItemsPreference.getDefaultDisplayItems(game)
+        val names = game.resources.getTextArray(R.array.perf_overlay_display_items_names)
+        val values = game.resources.getTextArray(R.array.perf_overlay_display_items_values)
+        val metricOrder = listOf("resolution", "decoder", "render_fps", "one_percent_low",
+            "network_latency", "packet_loss", "decode_latency", "host_latency", "battery", "clock", "health")
+        return performanceMetricEntries(names.toList(), values.toList(), UiHelper.hasDisplayableBattery(game))
+            .sortedBy { (_, value) -> metricOrder.indexOf(value).let { if (it < 0) Int.MAX_VALUE else it } }
+            .map { (name, value) ->
+                MenuOption(
+                    label = com.limelight.perfhud.PerfHudSheetText.splitIcon(name.toString()).second,
+                    isWithGameFocus = false,
+                    runnable = Runnable {
+                        val current = PerfOverlayDisplayItemsPreference.getSelectedItems(game)?.toSet()
+                            ?: PerfOverlayDisplayItemsPreference.getDefaultDisplayItems(game)
+                        game.setPerfOverlayDisplayItems(togglePerformanceMetric(current, value))
+                    },
+                    iconKey = "perf_metric_$value",
+                    isShowIcon = true,
+                    isKeepDialog = true,
+                    tintIcon = true,
+                    inlineControl = InlineControl.Toggle(value in selected),
+                    focusKey = value
+                )
+            }
+    }
+
     /**
      * 构建超级菜单选项
      */
@@ -2600,16 +3593,37 @@ class GameMenu(
         private const val AXIS_REPEAT_INTERVAL_MS = 90L
         private const val DELETE_PRESETS_ACTION_ID = -1
         private const val DIALOG_DIM_AMOUNT = 0.0f
-        private const val PREF_NAME = "custom_special_keys"
-        private const val KEY_NAME = "data"
         private const val HAPTIC_FEEDBACK_SETTING = "haptic_feedback_enabled"
+        private const val SPECIAL_KEY_IMAGE_PICK_REQUEST = 9302
+        private const val SPECIAL_KEY_QR_SIZE_PX = 512
+        private const val SPECIAL_KEY_IMPORT_SCAN_ID = 1
+        private const val SPECIAL_KEY_IMPORT_IMAGE_ID = 2
+        private const val SPECIAL_KEY_IMPORT_PASTE_ID = 3
+        private const val SPECIAL_KEY_IMPORT_MERGE_ID = 101
+        private const val SPECIAL_KEY_IMPORT_UPDATE_ID = 102
+        private const val SPECIAL_KEY_IMPORT_DUPLICATE_ID = 103
+        private const val SPECIAL_KEY_IMPORT_REPLACE_ID = 104
 
         private val ICON_MAP = mapOf(
+            "game_menu_perf_gestures" to R.drawable.ic_touch_settings,
+            "game_menu_perf_metrics" to R.drawable.phc_perf_monitor,
+            "game_menu_perf_reset" to R.drawable.phc_action_reset,
+            "perf_metric_resolution" to R.drawable.phc_perf_resolution,
+            "perf_metric_decoder" to R.drawable.phc_perf_monitor,
+            "perf_metric_render_fps" to R.drawable.phc_perf_gauge,
+            "perf_metric_packet_loss" to R.drawable.phc_perf_signal,
+            "perf_metric_network_latency" to R.drawable.phc_perf_wifi,
+            "perf_metric_decode_latency" to R.drawable.phc_perf_timer,
+            "perf_metric_host_latency" to R.drawable.phc_perf_timer,
+            "perf_metric_battery" to R.drawable.phc_perf_battery,
+            "perf_metric_one_percent_low" to R.drawable.phc_perf_gauge,
+            "perf_metric_clock" to R.drawable.phc_perf_timer,
+            "perf_metric_health" to R.drawable.phc_moon,
             "microphone_input" to R.drawable.ic_mic_gm,
             "game_menu_change_resolution" to R.drawable.ic_resolution_cute,
             "game_menu_toggle_keyboard" to R.drawable.ic_candy_keyboard,
             "game_menu_toggle_performance_overlay" to R.drawable.ic_candy_performance,
-            "game_menu_perf_overlay_style" to R.drawable.ic_candy_performance,
+            "game_menu_perf_overlay_style" to R.drawable.phc_layers,
             "game_menu_toggle_virtual_controller" to R.drawable.ic_candy_controller,
             "game_menu_disconnect" to R.drawable.ic_disconnect_cute,
             "game_menu_send_keys" to R.drawable.ic_candy_send_keys,
@@ -2624,6 +3638,7 @@ class GameMenu(
             "crown_touch" to R.drawable.ic_touch_settings,
             "crown_profiles" to R.drawable.ic_change,
             "crown_layout" to R.drawable.phc_action_edit,
+            "crown_ai_layout" to R.drawable.ic_add_host_scan,
             "crown_back_key" to R.drawable.ic_candy_keyboard,
             "game_menu_test_local_rumble" to R.drawable.ic_rumble_cute
         )

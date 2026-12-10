@@ -268,6 +268,7 @@ class MediaCodecDecoderRenderer(
     internal val abrGeneration get() = frameSequence.generation
     fun resetAbrFrameWindow() = frameSequence.reset()
 
+    private var pyrowavePendingDiscardedFrames = 0
     private var refreshRate = 0
 
     // Fixed primitive ring: local codec PTS -> enqueue time and host cadence PTS.
@@ -282,10 +283,11 @@ class MediaCodecDecoderRenderer(
     // 消除"本地 vsync 网格 vs 主机节奏"错拍造成的微判抖；代价是自适应缓冲延迟(净 LAN≈1ms，抖动网络更大)。
     // TODO(on-device): 接入设置项/按网络自适应开启，并在真机上标定 Kp/Ki/cushion。
     private val useHostCadencePacing = false
-    // host PTS 仅由异步输出回调消费；直渲染档或 PRECISE_SYNC 两步呈现激活时维护旁路映射。
+    // Both codec paths can check the sender cadence for bursts. Host-timed presentation
+    // itself is supported only by the async output path.
     private val needsHostPtsMapping: Boolean
-        get() = asyncModeEnabled &&
-            (useHostCadencePacing || framePacingController.isHostCadencePreciseSyncActive())
+        get() = framePacingController.burstBufferEnabled ||
+            (asyncModeEnabled && (useHostCadencePacing || framePacingController.isHostCadencePreciseSyncActive()))
     // 直渲染档(MAX_SMOOTHNESS/CAP_FPS)无 vsync snap 兜底：一帧迟到即可见 hitch，故用较大 cushion
     // (3×MAD, floor 1ms)覆盖抖动分布。PRECISE_SYNC 路径(有 snap)将另建低 cushion 实例。
     private val hostCadenceClock =
@@ -1914,25 +1916,25 @@ class MediaCodecDecoderRenderer(
      * renderer thread in startRendererThread() releases output buffers directly and does
      * not go through this method.
      */
-    private fun deliverDecodedFrame(bufferIndex: Int, hostPtsUs: Long = -1L) {
+    private fun deliverDecodedFrame(bufferIndex: Int, senderPtsUs: Long, pacingPtsUs: Long) {
         if (prefs.framePacing == PreferenceConfiguration.FRAME_PACING_BALANCED ||
             prefs.framePacing == PreferenceConfiguration.FRAME_PACING_EXPERIMENTAL_LOW_LATENCY ||
             prefs.framePacing == PreferenceConfiguration.FRAME_PACING_PRECISE_SYNC
         ) {
             // Buffered modes - queue for frame pacing controller
-            framePacingController.offerOutputBuffer(bufferIndex, hostPtsUs)
+            framePacingController.offerOutputBuffer(bufferIndex, senderPtsUs, pacingPtsUs)
         } else {
             // Direct render modes (MIN_LATENCY, MAX_SMOOTHNESS, CAP_FPS)
             try {
                 if (prefs.framePacing == PreferenceConfiguration.FRAME_PACING_MAX_SMOOTHNESS ||
                     prefs.framePacing == PreferenceConfiguration.FRAME_PACING_CAP_FPS
                 ) {
-                    if (useHostCadencePacing && hostPtsUs >= 0) {
+                    if (useHostCadencePacing && pacingPtsUs >= 0) {
                         // host-cadence 呈现：按主机出帧节奏复现，去抖时钟给出精确呈现时刻。
                         // 偏平滑档(MAX_SMOOTHNESS/CAP_FPS)权衡少量缓冲延迟换取无判抖，语义相符。
                         val fps = if (refreshRate > 0) refreshRate else 60
                         val frameIntervalNs = 1_000_000_000L / fps
-                        videoDecoder!!.releaseOutputBuffer(bufferIndex, hostCadenceClock.presentTimeNs(hostPtsUs, frameIntervalNs))
+                        videoDecoder!!.releaseOutputBuffer(bufferIndex, hostCadenceClock.presentTimeNs(pacingPtsUs, frameIntervalNs))
                     } else {
                         videoDecoder!!.releaseOutputBuffer(bufferIndex, 0)
                     }
@@ -1989,6 +1991,10 @@ class MediaCodecDecoderRenderer(
                     -1L
                 }
 
+                val pacingPtsUs = if (hostPtsUs < 0 && needsHostPtsMapping) {
+                    frameTimestampTracker.takeLocalPresentationTime(info.presentationTimeUs)
+                } else hostPtsUs
+
                 // Calculate decoder time
                 val delta = calculateDecoderTime(info.presentationTimeUs)
                 if (delta >= 0 && delta < 1000) {
@@ -1998,7 +2004,7 @@ class MediaCodecDecoderRenderer(
                     }
                 }
 
-                deliverDecodedFrame(index, hostPtsUs)
+                deliverDecodedFrame(index, hostPtsUs, pacingPtsUs)
 
                 doCodecRecoveryIfRequired(CR_FLAG_RENDER_THREAD)
             }
@@ -2072,7 +2078,10 @@ class MediaCodecDecoderRenderer(
                             } else {
                                 // Buffered modes: deliver to frame pacing controller
                                 recordResolutionOutput(videoDecoder!!, lastIndex, presentationTimeUs)
-                                framePacingController.offerOutputBuffer(lastIndex)
+                                val hostPtsUs = if (framePacingController.burstBufferEnabled) {
+                                    frameTimestampTracker.takeHostPresentationTime(presentationTimeUs, -1L)
+                                } else -1L
+                                framePacingController.offerOutputBuffer(lastIndex, hostPtsUs, pacingPtsUs = -1L)
                             }
 
                             // Add delta time to the totals (excluding probable outliers)
@@ -2347,6 +2356,10 @@ class MediaCodecDecoderRenderer(
     }
 
     override fun onResolutionChanged(width: Int, height: Int) {
+        // The control channel can report the desktop size even when the stream is
+        // scaled. For H.264 the SPS supplies the dimensions of the actual IDR.
+        if ((videoFormat and MoonBridge.VIDEO_FORMAT_MASK_H264) != 0) return
+
         if (videoFormat == MoonBridge.VIDEO_FORMAT_PYROWAVE) {
             val changed = synchronized(decoderConfigurationLock) {
                 width != initialWidth || height != initialHeight
@@ -2374,15 +2387,20 @@ class MediaCodecDecoderRenderer(
             }
             firstFrameDelivered = false
             resetAbrFrameWindow()
+            pyrowavePendingDiscardedFrames = 0
             activeWindowVideoStats.clear()
             activeWindowVideoStats.measurementStartTimestamp = SystemClock.uptimeMillis()
             LimeLog.info("PyroWave decoder recreated for ${width}x$height")
             return
         }
 
+        updateMediaCodecResolution(width, height)
+    }
+
+    private fun updateMediaCodecResolution(width: Int, height: Int): Boolean {
         val (previousWidth, previousHeight, needsRestart) = synchronized(decoderConfigurationLock) {
             if (width == initialWidth && height == initialHeight) {
-                return
+                return false
             }
 
             val oldWidth = initialWidth
@@ -2408,6 +2426,7 @@ class MediaCodecDecoderRenderer(
         if (needsRestart) {
             LimeLog.info("New resolution exceeds decoder config, triggering codec restart")
         }
+        return needsRestart
     }
 
     private fun publishPyrowavePerformanceIfDue(nowMs: Long) {
@@ -2421,9 +2440,9 @@ class MediaCodecDecoderRenderer(
         lastTwo.add(lastWindowVideoStats)
         lastTwo.add(activeWindowVideoStats)
         val fps = lastTwo.getFps()
-        val receivedFrames = lastTwo.totalFramesReceived.coerceAtLeast(1)
+        val renderedFrames = lastTwo.totalFramesRendered.coerceAtLeast(1)
         val totalFrames = lastTwo.totalFrames.coerceAtLeast(1)
-        val decoderTimeMs = lastTwo.decoderTimeMs.toFloat() / receivedFrames
+        val decoderTimeMs = lastTwo.decoderTimeMs.toFloat() / renderedFrames
         val lostFrameRate = lastTwo.framesLost.toFloat() / totalFrames * 100
         val minHostProcessingLatency = lastTwo.minHostProcessingLatency.code.toFloat() / 10
         val maxHostProcessingLatency = lastTwo.maxHostProcessingLatency.code.toFloat() / 10
@@ -2492,13 +2511,14 @@ class MediaCodecDecoderRenderer(
         timestampUs: Long,
         codecFlags: Int,
         hostPresentationTimeUs: Long = -1L,
+        hasSenderTimestamp: Boolean = false,
     ): Boolean {
         val codecRecovered: Boolean
         val decoder = videoDecoder ?: return false
 
         try {
             // Record the enqueue time for this timestamp
-            recordQueuedTimestamp(timestampUs, codecFlags, hostPresentationTimeUs)
+            recordQueuedTimestamp(timestampUs, codecFlags, hostPresentationTimeUs, hasSenderTimestamp)
 
             if (linearBlockEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 // Modern QueueRequest API with LinearBlock for potential copy-free path
@@ -2577,15 +2597,18 @@ class MediaCodecDecoderRenderer(
         timestampUs: Long,
         codecFlags: Int,
         hostPresentationTimeUs: Long,
+        hasSenderTimestamp: Boolean,
     ) {
         if ((codecFlags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) return
 
-        val trackHostPresentationTime = needsHostPtsMapping && hostPresentationTimeUs >= 0
+        val trackHostPresentationTime = needsHostPtsMapping && hostPresentationTimeUs >= 0 &&
+            (asyncModeEnabled || hasSenderTimestamp)
         frameTimestampTracker.recordFrame(
             timestampUs,
             SystemClock.uptimeMillis(),
             hostPresentationTimeUs,
             trackHostPresentationTime,
+            fromSender = hasSenderTimestamp,
         )
     }
 
@@ -2603,19 +2626,21 @@ class MediaCodecDecoderRenderer(
         frameHostProcessingLatency: Char,
         receiveTimeUs: Long,
         enqueueTimeUs: Long,
-        hostPresentationTimeUs: Long
+        hostPresentationTimeUs: Long,
+        hasSenderTimestamp: Boolean,
     ): Int = submitDecodeUnitWithMetadata(decodeUnitData, decodeUnitLength, decodeUnitType, frameNumber,
                                          frameType, frameHostProcessingLatency, receiveTimeUs, enqueueTimeUs,
-                                         hostPresentationTimeUs, null)
+                                         hostPresentationTimeUs, null, 0, hasSenderTimestamp)
 
     override fun submitPyrowaveDecodeUnit(
         decodeUnitData: ByteArray, decodeUnitLength: Int, decodeUnitType: Int,
         frameNumber: Int, frameType: Int, frameHostProcessingLatency: Char,
         receiveTimeUs: Long, enqueueTimeUs: Long, hostPresentationTimeUs: Long,
         frameMetadata: ByteArray?,
+        locallyDiscardedFrames: Int,
     ): Int = submitDecodeUnitWithMetadata(decodeUnitData, decodeUnitLength, decodeUnitType, frameNumber,
                                          frameType, frameHostProcessingLatency, receiveTimeUs, enqueueTimeUs,
-                                         hostPresentationTimeUs, frameMetadata)
+                                         hostPresentationTimeUs, frameMetadata, locallyDiscardedFrames, false)
 
     private fun codecConfigSize(): Long =
         vpsBuffers.sumOf { it.size.toLong() } +
@@ -2658,6 +2683,8 @@ class MediaCodecDecoderRenderer(
         frameNumber: Int, frameType: Int, frameHostProcessingLatency: Char,
         receiveTimeUs: Long, enqueueTimeUs: Long, hostPresentationTimeUs: Long,
         frameMetadata: ByteArray?,
+        locallyDiscardedFrames: Int,
+        hasSenderTimestamp: Boolean,
     ): Int {
         if (stopping || isProcessingPaused) {
             // Don't bother if we're stopping or paused
@@ -2665,6 +2692,7 @@ class MediaCodecDecoderRenderer(
         }
 
         if (pyrowaveDecoderActive) {
+            pyrowavePendingDiscardedFrames += locallyDiscardedFrames.coerceAtLeast(0)
             val decodeStartNs = SystemClock.elapsedRealtimeNanos()
             when (pyrowaveDecoder.submit(decodeUnitData, decodeUnitLength, frameMetadata)) {
                 PyrowaveDecoderSession.SubmitResult.SUCCESS -> Unit
@@ -2700,16 +2728,18 @@ class MediaCodecDecoderRenderer(
                 activeWindowVideoStats.measurementStartTimestamp = nowMs
             }
             val lastFrameNumber = frameSequence.accept(frameNumber)
-            if (lastFrameNumber != 0 && frameNumber > lastFrameNumber + 1) {
-                val framesLost = frameNumber - lastFrameNumber - 1
+            val discardedFrames = pyrowavePendingDiscardedFrames
+            pyrowavePendingDiscardedFrames = 0
+            val framesLost = PyrowaveFrameAccounting.missingFrames(lastFrameNumber, frameNumber, discardedFrames)
+            if (framesLost > 0) {
                 activeWindowVideoStats.framesLost += framesLost
                 missingVideoFrames += framesLost
                 activeWindowVideoStats.totalFrames += framesLost
                 activeWindowVideoStats.frameLossEvents++
                 perfListener.onVideoFrameLoss(framesLost, frameNumber)
             }
-            activeWindowVideoStats.totalFramesReceived++
-            activeWindowVideoStats.totalFrames++
+            activeWindowVideoStats.totalFramesReceived += 1 + discardedFrames
+            activeWindowVideoStats.totalFrames += 1 + discardedFrames
             activeWindowVideoStats.totalFramesRendered++
             numFramesOut++
             val pyrowaveTimings = pyrowaveDecoder.latestFrameTimings
@@ -2874,10 +2904,19 @@ class MediaCodecDecoderRenderer(
             if (decodeUnitType == MoonBridge.BUFFER_TYPE_SPS && (videoFormat and MoonBridge.VIDEO_FORMAT_MASK_H264) != 0) {
                 numSpsIn++
 
+                val sps = SpsPatcher.parseSps(decodeUnitData, decodeUnitLength)
+                val size = SpsPatcher.pictureSize(sps)
+                if (size.width <= 0 || size.height <= 0) return MoonBridge.DR_NEED_IDR
+                if (updateMediaCodecResolution(size.width, size.height)) {
+                    // Reconfiguration clears cached CSD and resets the SPS workarounds.
+                    // Finish it before caching this SPS so the new codec gets this same IDR.
+                    doCodecRecoveryIfRequired(CR_FLAG_INPUT_THREAD)
+                    if (stopping) return MoonBridge.DR_OK
+                    if (decoderConfigurationDirty) return MoonBridge.DR_NEED_IDR
+                }
                 val patchedNalu = spsPatcher!!.patchSps(
-                    decodeUnitData, decodeUnitLength,
-                    refFrameInvalidationActive, initialWidth, initialHeight,
-                    refreshRate
+                    sps, decodeUnitData, decodeUnitLength,
+                    refFrameInvalidationActive, size, refreshRate
                 )
 
                 spsBuffers.add(patchedNalu)
@@ -3034,7 +3073,7 @@ class MediaCodecDecoderRenderer(
         // Copy data from our buffer list into the input buffer
         nextInputBuffer!!.put(decodeUnitData, 0, decodeUnitLength)
 
-        if (!queueNextInputBuffer(timestampUs, codecFlags, hostPresentationTimeUs)) {
+        if (!queueNextInputBuffer(timestampUs, codecFlags, hostPresentationTimeUs, hasSenderTimestamp)) {
             return MoonBridge.DR_NEED_IDR
         }
 
@@ -3174,17 +3213,27 @@ class MediaCodecDecoderRenderer(
     }
 
     fun getAverageEndToEndLatency(): Int {
-        if (globalVideoStats.totalFramesReceived == 0) {
+        val frameCount = if (videoFormat == MoonBridge.VIDEO_FORMAT_PYROWAVE) {
+            globalVideoStats.totalFramesRendered
+        } else {
+            globalVideoStats.totalFramesReceived
+        }
+        if (frameCount == 0) {
             return 0
         }
-        return (globalVideoStats.totalTimeMs / globalVideoStats.totalFramesReceived).toInt()
+        return (globalVideoStats.totalTimeMs / frameCount).toInt()
     }
 
     fun getAverageDecoderLatency(): Int {
-        if (globalVideoStats.totalFramesReceived == 0) {
+        val frameCount = if (videoFormat == MoonBridge.VIDEO_FORMAT_PYROWAVE) {
+            globalVideoStats.totalFramesRendered
+        } else {
+            globalVideoStats.totalFramesReceived
+        }
+        if (frameCount == 0) {
             return 0
         }
-        return (globalVideoStats.decoderTimeMs / globalVideoStats.totalFramesReceived).toInt()
+        return (globalVideoStats.decoderTimeMs / frameCount).toInt()
     }
 
     @SuppressLint("DefaultLocale")

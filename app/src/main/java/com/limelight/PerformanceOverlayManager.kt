@@ -41,14 +41,17 @@ import android.widget.Toast
 
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
+import androidx.preference.PreferenceManager
 
 import com.limelight.utils.AppSwitchStyle
 import com.limelight.utils.AppSwitchView
 import com.limelight.binding.video.PerformanceInfo
 import com.limelight.nvstream.jni.MoonBridge
 import com.limelight.perfhud.LatencyChain
+import com.limelight.perfhud.PerfHudBackgroundPolicy
 import com.limelight.perfhud.PerfHudDensity
 import com.limelight.perfhud.PerfHudInfoSheets
+import com.limelight.perfhud.PerfOverlayGestures
 import com.limelight.perfhud.PerfHudLayout
 import com.limelight.perfhud.PerfHudLayoutPolicy
 import com.limelight.perfhud.PerfHudPalette
@@ -80,7 +83,8 @@ import kotlin.math.sqrt
 class PerformanceOverlayManager(
     private val activity: Activity,
     private val prefConfig: PreferenceConfiguration,
-    private val onJitterMonitorChanged: (Boolean) -> Unit = {}
+    private val onJitterMonitorChanged: (Boolean) -> Unit = {},
+    private val onOpenSettings: () -> Unit = {}
 ) {
 
     private var performanceOverlayView: LinearLayout? = null
@@ -95,6 +99,9 @@ class PerformanceOverlayManager(
             snapshot = { lastHudSnapshot },
             isHudStyle = ::isHudStyle,
             anchor = { performanceOverlayView },
+            showFallback = ::showManagerTargetInfo,
+            hasDisplayableBattery = { hasDisplayableBattery },
+            onOpenSettings = onOpenSettings,
             moodText = { buildHudStrings().mood(it) },
             fpsHeader = ::createJitterMonitorSwitchRow
         )
@@ -150,12 +157,12 @@ class PerformanceOverlayManager(
     private var dragMaxTop = 0
     private var snapGuidesView: PerfOverlaySnapGuides? = null
 
-    // 点击检测相关
-    private var clickStartTime = 0L
-    private var clickStartX = 0f
-    private var clickStartY = 0f
-    private var lastClickTime = 0L
-    private var isDoubleClickHandled = false
+    private var classicAnchorOnly = false
+    private var overlayTemporarilyHidden = false
+    private var destroyed = false
+    private var hdrPresentationOutputEnabled = false
+    private var hdrStreamActive = false
+    private var hdrBackgroundActive = false
 
     private enum class SnapGuide { START, CENTER, END }
     private data class GuidedPosition(val margin: Int, val guide: SnapGuide?)
@@ -189,15 +196,84 @@ class PerformanceOverlayManager(
     private var overlayStyleGeneration = 0
     private var hudBatteryLevel = -1
     private var hudCharging = false
-    private var hudLongPressFired = false
+    private var overlayTouchActive = false
     private var hudTouchX = 0f
     private var hudTouchY = 0f
-    private val hudLongPressRunnable = Runnable { onHudLongPress() }
-    /** 按住片刻后高亮手指下的指标，提示继续按住就能看说明。 */
-    private val hudPressRunnable = Runnable {
-        val hud = hudView ?: return@Runnable
-        hud.setPressedAt(hudTouchX - hud.left, hudTouchY - hud.top)
+    private val gestures = PerfOverlayGestureController(
+        postDelayed = { task, delay -> uiHandler.postDelayed(task, delay) },
+        removeCallbacks = { task -> uiHandler.removeCallbacks(task) },
+        onSingleTap = { x, y ->
+            if (isHudStyle()) {
+                cycleHudDensity()
+            } else {
+                cancelOverlayInteraction()
+                showClickedItemInfo(x, y)
+            }
+        },
+        onDoubleTap = ::toggleLayoutOrientation,
+        onLongPress = ::onHudLongPress,
+        onPressHighlight = {
+            hudView?.let { it.setPressedAt(hudTouchX - it.left, hudTouchY - it.top) }
+        },
+        longPressTimeoutMs = ViewConfiguration.getLongPressTimeout().toLong()
+    )
+
+    val isPerfOverlayDocked: Boolean get() = currentHudLayout == PerfHudLayout.DOCK
+    val perfOverlayHealthVisible: Boolean get() = PerfOverlayDisplayItemsPreference.isItemEnabled(activity, "health")
+    val perfOverlayGestureState: PerfOverlayGestures.State get() = PerfOverlayGestures.read(activity)
+    val perfOverlaySingleTapEnabled: Boolean get() = perfOverlayGestureState.single
+    val perfOverlayDoubleTapEnabled: Boolean get() = perfOverlayGestureState.double
+    val perfOverlayLongPressEnabled: Boolean get() = perfOverlayGestureState.long
+
+    fun setPerfOverlayGestureMode(mode: String) {
+        cancelOverlayInteraction()
+        PerfOverlayGestures.write(activity, mode)
     }
+
+    val hasCustomPerfOverlayPosition: Boolean
+        get() = overlayPrefs.getBoolean("has_custom_position", false)
+
+    /**
+     * The display mode the overlay was last shown in. The Start wheel hides and shows the overlay
+     * without stepping through the modes, and brings it back the way the player left it.
+     */
+    fun rememberPerfOverlayMode(locked: Boolean) {
+        overlayPrefs.edit { putBoolean(KEY_LAST_MODE_LOCKED, locked) }
+    }
+
+    val lastPerfOverlayModeWasLocked: Boolean
+        get() = overlayPrefs.getBoolean(KEY_LAST_MODE_LOCKED, false)
+
+    fun setPerfOverlayDisplayItems(items: Set<String>) {
+        PerfOverlayDisplayItemsPreference.setDisplayItems(activity, items.toSet())
+        refreshPerformanceOverlayConfig()
+    }
+
+    val isPerfOverlayMovable: Boolean
+        get() = performanceOverlayView != null && currentHudLayout != PerfHudLayout.DOCK
+
+    fun resetPerfOverlayPosition() {
+        if (!isPerfOverlayMovable) return
+        cancelOverlayInteraction()
+        ++overlayStyleGeneration
+        dragRelativeX = 0.5f
+        dragRelativeY = 0.5f
+        dragGuideX = null
+        dragGuideY = null
+        dragMaxLeft = 0
+        dragMaxTop = 0
+        overlayPrefs.edit {
+            remove("has_custom_position")
+            remove("left_margin")
+            remove("top_margin")
+            remove(KEY_RELATIVE_X)
+            remove(KEY_RELATIVE_Y)
+            remove(KEY_GUIDE_X)
+            remove(KEY_GUIDE_Y)
+        }
+        refreshOverlayNow()
+    }
+
     private val hudAnchorListener = View.OnLayoutChangeListener     { v, l, t, r, b, oL, oT, oR, oB ->
             onHudOverlayResized(v, l, t, r, b, oL, oT, oR, oB)
     }
@@ -300,16 +376,26 @@ class PerformanceOverlayManager(
     }
 
     fun hideOverlayImmediate() {
+        overlayTemporarilyHidden = true
+        ++overlayStyleGeneration
         cancelDelayedShow()
         stopClockUpdates()
         infoSheets.dismiss()
-        cancelHudPress()
-        hideSnapGuides()
+        cancelOverlayInteraction()
+        performanceOverlayView?.clearAnimation()
         performanceOverlayView?.visibility = View.GONE
     }
 
     fun applyRequestedVisibility() {
+        overlayTemporarilyHidden = false
         val overlay = performanceOverlayView ?: return
+        if (requestedPerformanceOverlayVisibility == View.VISIBLE) {
+            refreshOverlayNow()
+            overlay.clearAnimation()
+            overlay.alpha = 1f
+            hasShownPerfOverlay = true
+            setupPerformanceOverlayDragging()
+        }
         overlay.visibility = requestedPerformanceOverlayVisibility
         if (requestedPerformanceOverlayVisibility == View.VISIBLE) {
             startClockUpdates()
@@ -322,6 +408,7 @@ class PerformanceOverlayManager(
         return requestedPerformanceOverlayVisibility == View.VISIBLE
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     fun togglePerformanceOverlay() {
         val overlay = performanceOverlayView ?: return
 
@@ -330,13 +417,19 @@ class PerformanceOverlayManager(
         if (requestedPerformanceOverlayVisibility == View.VISIBLE) {
             requestedPerformanceOverlayVisibility = View.GONE
             hasShownPerfOverlay = false
+            ++overlayStyleGeneration
+            overlay.setOnTouchListener(null)
             stopClockUpdates()
             fadeOutAndHide(overlay)
         } else {
             requestedPerformanceOverlayVisibility = View.VISIBLE
             hasShownPerfOverlay = true
+            refreshOverlayNow()
+            if (overlayTemporarilyHidden) return
+            overlay.clearAnimation()
             overlay.visibility = View.VISIBLE
             overlay.alpha = 1.0f
+            setupPerformanceOverlayDragging()
             startClockUpdates()
         }
     }
@@ -350,13 +443,29 @@ class PerformanceOverlayManager(
     }
 
     fun cancelPendingTasks() {
+        destroyed = true
         ++overlayStyleGeneration
         cancelDelayedShow()
         stopClockUpdates()
         infoSheets.dismiss()
-        cancelHudPress()
-        hideSnapGuides()
+        cancelOverlayInteraction()
+        performanceOverlayView?.clearAnimation()
+        performanceOverlayView?.setOnTouchListener(null)
+        performanceOverlayView?.removeOnLayoutChangeListener(hudAnchorListener)
         (performanceOverlayView?.parent as? View)?.removeOnLayoutChangeListener(overlayParentListener)
+    }
+
+    fun cancelOverlayInteraction() {
+        gestures.cancel()
+        overlayTouchActive = false
+        hudView?.clearPressed()
+        val overlay = performanceOverlayView
+        if (isDraggingPerfOverlay && currentHudLayout != PerfHudLayout.DOCK && overlay != null) {
+            cancelOverlayDrag(overlay)
+        } else {
+            isDraggingPerfOverlay = false
+            hideSnapGuides()
+        }
     }
 
     private fun cancelDelayedShow() {
@@ -409,19 +518,27 @@ class PerformanceOverlayManager(
         return (CLOCK_MINUTE_MS - remainder).coerceAtLeast(1L)
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     fun applyOverlayState() {
         cancelDelayedShow()
         val overlay = performanceOverlayView ?: return
+        cancelOverlayInteraction()
 
         if (!prefConfig.enablePerfOverlay) {
             requestedPerformanceOverlayVisibility = View.GONE
             hasShownPerfOverlay = false
+            ++overlayStyleGeneration
+            overlay.setOnTouchListener(null)
             stopClockUpdates()
             fadeOutAndHide(overlay)
             return
         }
 
         requestedPerformanceOverlayVisibility = View.VISIBLE
+
+        refreshOverlayNow()
+        if (overlayTemporarilyHidden) return
+        overlay.clearAnimation()
 
         if (overlay.visibility != View.VISIBLE || overlay.alpha < 1.0f) {
             overlay.visibility = View.VISIBLE
@@ -435,47 +552,47 @@ class PerformanceOverlayManager(
 
     private fun fadeOutAndHide(overlay: View) {
         stopClockUpdates()
-        cancelHudPress()
-        hideSnapGuides()
+        cancelOverlayInteraction()
+        overlay.clearAnimation()
+        if (overlayTemporarilyHidden) {
+            overlay.visibility = View.GONE
+            overlay.alpha = 0f
+            return
+        }
         val anim = AnimationUtils.loadAnimation(activity, R.anim.perf_overlay_fadeout)
         overlay.startAnimation(anim)
         anim.setAnimationListener(object : Animation.AnimationListener {
             override fun onAnimationStart(animation: Animation) {}
             override fun onAnimationEnd(animation: Animation) {
-                overlay.visibility = View.GONE
-                overlay.alpha = 0.0f
+                if (requestedPerformanceOverlayVisibility != View.VISIBLE || overlayTemporarilyHidden) {
+                    overlay.visibility = View.GONE
+                    overlay.alpha = 0.0f
+                }
             }
             override fun onAnimationRepeat(animation: Animation) {}
         })
     }
 
     fun refreshPerformanceOverlayConfig() {
-        if (performanceOverlayView != null && requestedPerformanceOverlayVisibility == View.VISIBLE) {
-            configureDisplayItems()
-            configureTextAlignment()
-        }
+        if (requestedPerformanceOverlayVisibility == View.VISIBLE && !overlayTemporarilyHidden) refreshOverlayNow()
     }
 
     fun onConfigurationChanged() {
-        val overlay = performanceOverlayView
-        if (isDraggingPerfOverlay && currentHudLayout != PerfHudLayout.DOCK && overlay != null) {
-            cancelOverlayDrag(overlay)
-        } else {
-            cancelHudPress()
-            isDraggingPerfOverlay = false
-            hideSnapGuides()
-        }
+        cancelOverlayInteraction()
         if (performanceOverlayView != null) {
-            configurePerformanceOverlay()
+            refreshOverlayNow()
         }
     }
 
     fun updatePerformanceInfo(performanceInfo: PerformanceInfo) {
-        currentPerformanceInfo = performanceInfo
         updateBandwidthInfo(performanceInfo)
 
         activity.runOnUiThread {
+            if (destroyed) return@runOnUiThread
+            currentPerformanceInfo = performanceInfo
+            updateHdrBackgroundState(performanceInfo.isHdrActive)
             showOverlayIfNeeded()
+            if (requestedPerformanceOverlayVisibility != View.VISIBLE || overlayTemporarilyHidden) return@runOnUiThread
             updateBatteryDisplayIfNeeded()
             if (isHudStyle()) {
                 updateHud(performanceInfo)
@@ -489,6 +606,44 @@ class PerformanceOverlayManager(
         this.actualDisplayRefreshRate = refreshRate
     }
 
+    private fun updateHdrBackgroundState(active: Boolean) {
+        if (hdrStreamActive == active) return
+        hdrStreamActive = active
+        updateHdrBackgroundOpacity()
+    }
+
+    private fun updateHdrBackgroundOpacity() {
+        val active = hdrPresentationOutputEnabled && hdrStreamActive
+        if (hdrBackgroundActive == active) return
+        hdrBackgroundActive = active
+        applyOverlayBackground()
+    }
+
+    /** HDR highlights can bleed through translucent SDR chrome; enforce a legibility floor. */
+    private fun effectiveBackgroundOpacity(): Float {
+        return PerfHudBackgroundPolicy.resolve(
+            prefConfig.perfOverlayBgOpacity.coerceIn(0, 100) / 100f,
+            hdrBackgroundActive
+        )
+    }
+
+    private fun applyOverlayBackground() {
+        if (isHudStyle()) {
+            hudView?.setBackgroundOpacity(effectiveBackgroundOpacity())
+        } else {
+            performanceOverlayView?.setBackgroundColor(getOverlayBackgroundColor())
+        }
+    }
+
+    /** Tracks whether the output pipeline may present HDR; decoder observation decides the drawing state. */
+    fun setHdrPresentationOutputEnabled(active: Boolean) {
+        activity.runOnUiThread {
+            if (destroyed || hdrPresentationOutputEnabled == active) return@runOnUiThread
+            hdrPresentationOutputEnabled = active
+            updateHdrBackgroundOpacity()
+        }
+    }
+
     fun recordStreamStart() {
         bandwidthMeter.reset()
         hasDisplayableBattery = UiHelper.hasDisplayableBattery(activity)
@@ -500,7 +655,12 @@ class PerformanceOverlayManager(
         streamStartTime = System.currentTimeMillis()
         lastBatteryUpdateTime = streamStartTime
         activity.runOnUiThread {
+            if (destroyed) return@runOnUiThread
+            currentPerformanceInfo = null
+            lastHudSnapshot = null
+            updateHdrBackgroundState(false)
             hudView?.clearHistory()
+            configureDisplayItems()
             updateBatteryViewIfVisible()
         }
     }
@@ -552,7 +712,8 @@ class PerformanceOverlayManager(
     }
 
     private fun showOverlayIfNeeded() {
-        if (prefConfig.enablePerfOverlay && !hasShownPerfOverlay && performanceOverlayView != null) {
+        if (prefConfig.enablePerfOverlay && !overlayTemporarilyHidden && !hasShownPerfOverlay && performanceOverlayView != null) {
+            configurePerformanceOverlay()
             performanceOverlayView?.visibility = View.VISIBLE
             performanceOverlayView?.alpha = 1.0f
             hasShownPerfOverlay = true
@@ -629,7 +790,7 @@ class PerformanceOverlayManager(
     private fun updatePerformanceViewsWithStyledText(performanceInfo: PerformanceInfo) {
         for (itemInfo in performanceItems) {
             if (itemInfo.isVisible) {
-                updatePerformanceItemText(itemInfo, performanceInfo)
+                if (classicAnchorOnly) updateClassicAnchor() else updatePerformanceItemText(itemInfo, performanceInfo)
             }
         }
         configureTextAlignment()
@@ -989,9 +1150,17 @@ class PerformanceOverlayManager(
         val hud = isHudStyle()
         for (itemInfo in performanceItems) {
             if (itemInfo.view != null) {
-                val isEnabled = !hud && PerfOverlayDisplayItemsPreference.isItemEnabled(activity, itemInfo.item.preferenceKey)
+                val isEnabled = !hud && (itemInfo.item != PerformanceItem.BATTERY || hasDisplayableBattery) &&
+                    PerfOverlayDisplayItemsPreference.isItemEnabled(activity, itemInfo.item.preferenceKey)
                 itemInfo.view.visibility = if (isEnabled) View.VISIBLE else View.GONE
             }
+        }
+        classicAnchorOnly = !hud && performanceItems.none { it.isVisible }
+        if (classicAnchorOnly) {
+            getPerformanceItemView(PerformanceItem.RESOLUTION)?.visibility = View.VISIBLE
+            updateClassicAnchor()
+        } else {
+            getPerformanceItemView(PerformanceItem.RESOLUTION)?.contentDescription = null
         }
         hudView?.let {
             it.visibility = if (hud) View.VISIBLE else View.GONE
@@ -999,8 +1168,15 @@ class PerformanceOverlayManager(
         }
     }
 
+    private fun updateClassicAnchor() {
+        getPerformanceItemView(PerformanceItem.RESOLUTION)?.apply {
+            text = getCurrentMoonPhaseIcon()
+            contentDescription = MoonPhaseUtils.getCurrentMoonPhaseInfo(activity).name
+        }
+    }
+
     private fun getOverlayBackgroundColor(): Int {
-        val alpha = prefConfig.perfOverlayBgOpacity.coerceIn(0, 100) * 255 / 100
+        val alpha = (effectiveBackgroundOpacity() * 255).toInt()
         return Color.argb(alpha, OVERLAY_BACKGROUND_RGB, OVERLAY_BACKGROUND_RGB, OVERLAY_BACKGROUND_RGB)
     }
 
@@ -1097,6 +1273,7 @@ class PerformanceOverlayManager(
         val overlay = performanceOverlayView ?: return
 
         if (prefConfig.perfOverlayLocked) {
+            cancelOverlayInteraction()
             overlay.setOnTouchListener(null)
             overlay.isClickable = false
             overlay.isFocusable = false
@@ -1107,14 +1284,7 @@ class PerformanceOverlayManager(
             overlay.isLongClickable = true
 
             overlay.setOnTouchListener { v, event ->
-                if (isHudStyle()) return@setOnTouchListener handleHudTouch(v, event)
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> handleActionDown(v, event)
-                    MotionEvent.ACTION_MOVE -> handleActionMove(v, event)
-                    MotionEvent.ACTION_UP -> handleActionUp(v, event)
-                    MotionEvent.ACTION_CANCEL -> cancelOverlayDrag(v)
-                    else -> false
-                }
+                handleOverlayTouch(v, event)
             }
         }
     }
@@ -1126,10 +1296,6 @@ class PerformanceOverlayManager(
         isDraggingPerfOverlay = true
         perfOverlayStartX = event.rawX
         perfOverlayStartY = event.rawY
-        clickStartTime = System.currentTimeMillis()
-        clickStartX = event.x
-        clickStartY = event.y
-        isDoubleClickHandled = false
 
         val layoutParams = v.layoutParams as FrameLayout.LayoutParams
         perfOverlayOriginalLayout = FrameLayout.LayoutParams(layoutParams)
@@ -1226,7 +1392,6 @@ class PerformanceOverlayManager(
 
         if (!perfOverlayMoved) {
             restoreOverlayLayout(v)
-            if (isClick(event)) handleClickEvent()
         } else {
             saveDragPosition(v)
         }
@@ -1237,7 +1402,6 @@ class PerformanceOverlayManager(
     private fun cancelOverlayDrag(v: View): Boolean {
         if (!isDraggingPerfOverlay) return false
         isDraggingPerfOverlay = false
-        cancelHudPress()
         applyDraggingVisualFeedback(v, false)
         hideSnapGuides()
         restoreOverlayLayout(v)
@@ -1269,35 +1433,19 @@ class PerformanceOverlayManager(
         v.scaleY = targetScale
     }
 
-    private fun handleClickEvent() {
-        val currentTime = System.currentTimeMillis()
-        val timeSinceLastClick = currentTime - lastClickTime
-
-        if (timeSinceLastClick < DOUBLE_CLICK_TIMEOUT && lastClickTime > 0L) {
-            toggleLayoutOrientation()
-            lastClickTime = 0
-            isDoubleClickHandled = true
-        } else {
-            lastClickTime = currentTime
-            isDoubleClickHandled = false
-            performanceOverlayView?.postDelayed({
-                if (!isDoubleClickHandled && lastClickTime > 0L) {
-                    lastClickTime = 0
-                    if (isHudStyle()) cycleHudDensity() else showClickedItemInfo()
-                }
-            }, DOUBLE_CLICK_TIMEOUT.toLong())
+    private fun showClickedItemInfo(x: Float, y: Float) {
+        if (classicAnchorOnly) {
+            infoSheets.showMoonPhase()
+            return
         }
-    }
-
-    private fun showClickedItemInfo() {
         if (isEffectiveVerticalLayout()) {
-            showClickedItemInfoVertical()
+            showClickedItemInfoVertical(y)
         } else {
-            showClickedItemInfoHorizontal()
+            showClickedItemInfoHorizontal(x)
         }
     }
 
-    private fun showClickedItemInfoVertical() {
+    private fun showClickedItemInfoVertical(y: Float) {
         val overlayHeight = performanceOverlayView?.height ?: return
         if (overlayHeight == 0) return
 
@@ -1307,13 +1455,13 @@ class PerformanceOverlayManager(
             return
         }
 
-        val itemHeight = overlayHeight / visibleItemCount
-        val clickedItemIndex = (clickStartY / itemHeight).toInt()
+        val itemHeight = (overlayHeight / visibleItemCount).coerceAtLeast(1)
+        val clickedItemIndex = (y / itemHeight).toInt()
 
         showInfoByIndex(clickedItemIndex)
     }
 
-    private fun showClickedItemInfoHorizontal() {
+    private fun showClickedItemInfoHorizontal(x: Float) {
         val overlayWidth = performanceOverlayView?.width ?: return
         if (overlayWidth == 0) return
 
@@ -1323,11 +1471,11 @@ class PerformanceOverlayManager(
             return
         }
 
-        val clickedItemIndex = findClickedItemByBoundaries()
+        val clickedItemIndex = findClickedItemByBoundaries(x)
         showInfoByIndex(clickedItemIndex)
     }
 
-    private fun findClickedItemByBoundaries(): Int {
+    private fun findClickedItemByBoundaries(x: Float): Int {
         var currentIndex = 0
         for (itemInfo in performanceItems) {
             if (itemInfo.isVisible) {
@@ -1340,7 +1488,7 @@ class PerformanceOverlayManager(
                 val viewLeft = viewLocation[0] - overlayLocation[0]
                 val viewRight = viewLeft + (itemInfo.view?.width ?: 0)
 
-                if (clickStartX >= viewLeft && clickStartX <= viewRight) {
+                if (x >= viewLeft && x <= viewRight) {
                     return currentIndex
                 }
                 currentIndex++
@@ -1501,61 +1649,70 @@ class PerformanceOverlayManager(
     }
 
     private fun toggleLayoutOrientation() {
-        if (isHudStyle() && currentHudLayout == PerfHudLayout.DOCK) {
-            // 停靠卡片没有横竖之分，别偷偷改偏好，告诉用户什么时候生效
-            showHudToast(activity.getString(R.string.perf_hud_dock_orientation_hint))
-            return
-        }
-        prefConfig.perfOverlayOrientation = if (prefConfig.perfOverlayOrientation == PreferenceConfiguration.PerfOverlayOrientation.VERTICAL) {
+        val orientation = if (prefConfig.perfOverlayOrientation == PreferenceConfiguration.PerfOverlayOrientation.VERTICAL) {
             PreferenceConfiguration.PerfOverlayOrientation.HORIZONTAL
         } else {
             PreferenceConfiguration.PerfOverlayOrientation.VERTICAL
         }
-        saveLayoutOrientation()
-        if (isHudStyle()) {
-            // 双击总要有可见变化：迷你/详细下横竖排不生效，所以顺带回到标准档
-            val styleForced = prefConfig.perfOverlayStyle != PerfHudDensity.STANDARD
-            if (styleForced) {
-                prefConfig.perfOverlayStyle = PerfHudDensity.STANDARD
-                prefConfig.writePreferences(activity)
-            }
-            val orientationName = activity.getString(
-                if (prefConfig.perfOverlayOrientation == PreferenceConfiguration.PerfOverlayOrientation.VERTICAL)
-                    R.string.orientation_vertical else R.string.orientation_horizontal
-            )
-            val label = if (styleForced) "${styleName(PerfHudDensity.STANDARD)} / $orientationName" else orientationName
-            refreshOverlayNow()
-            showHudToast(activity.getString(R.string.perf_hud_style_changed, label))
-            return
-        }
-        configurePerformanceOverlay()
+        setPerfOverlayOrientation(orientation)
     }
 
-    private fun saveLayoutOrientation() {
-        val prefs = overlayPrefs
-        prefs.edit {
-            putString("layout_orientation", prefConfig.perfOverlayOrientation.name)
+    fun setPerfOverlayOrientation(orientation: PreferenceConfiguration.PerfOverlayOrientation) {
+        if (prefConfig.perfOverlayOrientation == orientation) return
+        cancelOverlayInteraction()
+        prefConfig.perfOverlayOrientation = orientation
+        if (overlayPrefs.contains(KEY_LEGACY_ORIENTATION)) {
+            if (saveLayoutOrientation(synchronous = true)) {
+                overlayPrefs.edit { remove(KEY_LEGACY_ORIENTATION) }
+            }
+        } else {
+            saveLayoutOrientation()
+        }
+        if (requestedPerformanceOverlayVisibility == View.VISIBLE && !overlayTemporarilyHidden) refreshOverlayNow()
+        when {
+            currentHudLayout == PerfHudLayout.DOCK ->
+                showHudToast(activity.getString(R.string.game_menu_perf_orientation_docked))
+            isHudStyle() && prefConfig.perfOverlayStyle != PerfHudDensity.STANDARD ->
+                showHudToast(activity.getString(R.string.game_menu_perf_orientation_fixed))
+            !isHudStyle() && isPortrait() ->
+                showHudToast(activity.getString(R.string.game_menu_perf_orientation_portrait))
+            else -> {
+                val label = activity.getString(
+                    if (orientation == PreferenceConfiguration.PerfOverlayOrientation.VERTICAL)
+                        R.string.orientation_vertical else R.string.orientation_horizontal
+                )
+                showHudToast(activity.getString(R.string.perf_hud_style_changed, label))
+            }
+        }
+    }
+
+    @SuppressLint("ApplySharedPref")
+    private fun saveLayoutOrientation(synchronous: Boolean = false): Boolean {
+        val value = when (prefConfig.perfOverlayOrientation) {
+            PreferenceConfiguration.PerfOverlayOrientation.VERTICAL -> "vertical"
+            PreferenceConfiguration.PerfOverlayOrientation.HORIZONTAL -> "horizontal"
+        }
+        val editor = PreferenceManager.getDefaultSharedPreferences(activity).edit()
+            .putString(KEY_DEFAULT_ORIENTATION, value)
+        return if (synchronous) editor.commit() else {
+            editor.apply()
+            true
         }
     }
 
     private fun loadLayoutOrientation() {
-        val prefs = overlayPrefs
-        val savedOrientation = prefs.getString("layout_orientation", null)
-
+        val savedOrientation = overlayPrefs.getString(KEY_LEGACY_ORIENTATION, null)
         if (savedOrientation != null) {
             try {
                 prefConfig.perfOverlayOrientation = PreferenceConfiguration.PerfOverlayOrientation.valueOf(savedOrientation)
             } catch (_: IllegalArgumentException) {
                 prefConfig.perfOverlayOrientation = PreferenceConfiguration.PerfOverlayOrientation.VERTICAL
             }
+            // Commit the canonical value before removing the only copy of a legacy selection.
+            if (saveLayoutOrientation(synchronous = true)) {
+                overlayPrefs.edit { remove(KEY_LEGACY_ORIENTATION) }
+            }
         }
-    }
-
-    private fun isClick(event: MotionEvent): Boolean {
-        val deltaX = abs(event.rawX - perfOverlayStartX)
-        val deltaY = abs(event.rawY - perfOverlayStartY)
-        val deltaTime = System.currentTimeMillis() - clickStartTime
-        return deltaX < CLICK_THRESHOLD && deltaY < CLICK_THRESHOLD && deltaTime < 500
     }
 
     private fun guidedPosition(position: Int, max: Int, startInset: Int, endInset: Int): GuidedPosition {
@@ -1723,17 +1880,14 @@ class PerformanceOverlayManager(
 
     private fun applyStyleChange(style: PerfHudDensity, announce: Boolean) {
         if (prefConfig.perfOverlayStyle == style) return
-        hideSnapGuides()
+        cancelOverlayInteraction()
+        migrateLegacyPositionForStyleChange()
         ++overlayStyleGeneration
         prefConfig.perfOverlayStyle = style
         prefConfig.writePreferences(activity)
         refreshOverlayNow()
         if (announce) {
-            var text = activity.getString(R.string.perf_hud_style_changed, styleName(style))
-            if (!overlayPrefs.getBoolean(KEY_HUD_LONG_PRESS_USED, false)) {
-                text += "\n" + activity.getString(R.string.perf_hud_long_press_hint)
-            }
-            showHudToast(text)
+            showHudToast(activity.getString(R.string.perf_hud_style_changed, styleName(style)))
         }
     }
 
@@ -1746,13 +1900,76 @@ class PerformanceOverlayManager(
         }
     )
 
+    /**
+     * Legacy custom positions are absolute margins written for one overlay size.
+     * Convert them once before a style changes dimensions; the style-independent
+     * ratio and guide state is then expanded with the new style insets and size.
+     */
+    private fun migrateLegacyPositionForStyleChange() {
+        val overlay = performanceOverlayView ?: return
+        val parent = overlay.parent as? View ?: return
+        if (isDraggingPerfOverlay || currentHudLayout == PerfHudLayout.DOCK ||
+            (isPortrait() && !hasRelativePosition()) || !hasCustomLegacyPosition()
+        ) return
+
+        // A hidden overlay has no laid-out bounds. Persisting ratios from zero would
+        // overwrite the legacy position, so leave it for a retry after layout.
+        if (!overlay.isLaidOut || overlay.width <= 0 || overlay.height <= 0 ||
+            parent.width <= 0 || parent.height <= 0
+        ) return
+
+        val sideInset = if (isHudStyle()) dp(HUD_EDGE_INSET_DP) else 0
+        val topInset = if (isStickyBar()) 0 else sideInset
+        val availableWidth = maxOf(
+            0, parent.width - parent.paddingLeft - parent.paddingRight - overlay.width
+        )
+        val availableHeight = maxOf(
+            0, parent.height - parent.paddingTop - parent.paddingBottom - overlay.height
+        )
+        val horizontal = inferLegacyAnchor(
+            overlay.left - parent.paddingLeft, availableWidth, sideInset, sideInset
+        )
+        val vertical = inferLegacyAnchor(
+            overlay.top - parent.paddingTop, availableHeight, topInset, sideInset
+        )
+
+        overlayPrefs.edit {
+            putBoolean("has_custom_position", true)
+            putFloat(KEY_RELATIVE_X, horizontal.ratio)
+            putFloat(KEY_RELATIVE_Y, vertical.ratio)
+            if (horizontal.guide != null) putString(KEY_GUIDE_X, horizontal.guide.name) else remove(KEY_GUIDE_X)
+            if (vertical.guide != null) putString(KEY_GUIDE_Y, vertical.guide.name) else remove(KEY_GUIDE_Y)
+        }
+    }
+
+    private fun hasCustomLegacyPosition(): Boolean =
+        overlayPrefs.getBoolean("has_custom_position", false) && !hasRelativePosition()
+
+    private data class LegacyAnchor(val ratio: Float, val guide: SnapGuide?)
+
+    /** Recognize persisted edge/center anchors; ratios carry free legacy positions. */
+    private fun inferLegacyAnchor(start: Int, max: Int, startInset: Int, endInset: Int): LegacyAnchor {
+        if (max <= 0) return LegacyAnchor(0.5f, SnapGuide.CENTER)
+        val end = (max - endInset).coerceIn(0, max)
+        val center = max / 2
+        val anchorTolerance = dp(2f)
+        val guide = when {
+            abs(start - center) <= anchorTolerance -> SnapGuide.CENTER
+            abs(start - startInset.coerceIn(0, max)) <= anchorTolerance -> SnapGuide.START
+            abs(start - end) <= anchorTolerance -> SnapGuide.END
+            else -> null
+        }
+        val ratio = (start.toFloat() / max).coerceIn(0f, 1f)
+        return LegacyAnchor(ratio, guide)
+    }
+
     /** 重新配置后立即用最近一帧数据刷新，避免切换样式后空白一秒。 */
     private fun refreshOverlayNow() {
         if (performanceOverlayView == null) return
         configurePerformanceOverlay()
         val info = currentPerformanceInfo
         if (isHudStyle()) {
-            if (info != null) updateHud(info)
+            if (info != null) updateHud(info, recordHistory = false) else hudView?.invalidate()
         } else {
             if (info != null) updatePerformanceViewsWithStyledText(info)
             updateBatteryViewIfVisible()
@@ -1841,7 +2058,7 @@ class PerformanceOverlayManager(
         configureDisplayItems()
         hudView?.apply {
             setBaseTextSizePx(getAdaptiveTextSizePx(HUD_BASE_TEXT_SP))
-            setBackgroundOpacity(prefConfig.perfOverlayBgOpacity.coerceIn(0, 100) / 100f)
+            setBackgroundOpacity(effectiveBackgroundOpacity())
             accentColor = UiHelper.accentColor(activity)
         }
         applyHudPlacement(overlay, force = true)
@@ -1988,11 +2205,11 @@ class PerformanceOverlayManager(
             decode = enabled(PerformanceItem.DECODE_LATENCY.preferenceKey),
             host = enabled(PerformanceItem.HOST_LATENCY.preferenceKey),
             battery = enabled(PerformanceItem.BATTERY.preferenceKey),
-            clock = enabled(PerformanceItem.CLOCK.preferenceKey)
-        ).also { hudVisibility = it }
+            clock = enabled(PerformanceItem.CLOCK.preferenceKey),
+            health = perfOverlayHealthVisible
+        )
     }
 
-    private var hudVisibility = PerfHudVisibility()
     private var lastHudSnapshot: PerfHudSnapshot? = null
     private var hudHintChecked = false
 
@@ -2059,7 +2276,7 @@ class PerformanceOverlayManager(
         } else {
             null
         }
-        val clock = if (hudVisibility.clock) hudClockFormatter().format(Date()) else null
+        val clock = hudClockFormatter().format(Date())
         val moonIcon = getCurrentMoonPhaseIcon()
         return PerfHudSnapshot(
             width = info.initialWidth,
@@ -2086,12 +2303,12 @@ class PerformanceOverlayManager(
         )
     }
 
-    private fun updateHud(info: PerformanceInfo) {
+    private fun updateHud(info: PerformanceInfo, recordHistory: Boolean = true) {
         val overlay = performanceOverlayView ?: return
         val hud = hudView ?: return
         val snapshot = buildHudSnapshot(info)
         lastHudSnapshot = snapshot
-        hud.setSnapshot(snapshot)
+        hud.setSnapshot(snapshot, recordHistory)
         applyHudPlacement(overlay, force = false)
         if (hud.isLayoutRequested && hasRelativePosition()) restoreFloatingPosition(overlay)
         maybeShowHudHint()
@@ -2111,95 +2328,100 @@ class PerformanceOverlayManager(
         Toast.makeText(activity, text, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
     }
 
-    /**
-     * HUD 触摸：单击切换信息密度、双击切换横竖排、长按查看指标说明、拖动挪位置（停靠时不可拖）。
-     * 单击/双击复用经典样式的 [handleClickEvent]，拖动和吸附复用原有逻辑。
-     */
-    private fun handleHudTouch(v: View, event: MotionEvent): Boolean {
-        val docked = currentHudLayout == PerfHudLayout.DOCK
+    private fun handleOverlayTouch(v: View, event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            gestures.resolvePendingBeforeDown(
+                event.eventTime, event.rawX, event.rawY,
+                ViewConfiguration.get(activity).scaledDoubleTapSlop, perfOverlayDoubleTapEnabled
+            )
+        }
+        val hud = isHudStyle()
+        val docked = hud && currentHudLayout == PerfHudLayout.DOCK
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                hudLongPressFired = false
+                overlayTouchActive = true
                 hudTouchX = event.x
                 hudTouchY = event.y
                 if (docked) {
                     isDraggingPerfOverlay = true
                     perfOverlayStartX = event.rawX
                     perfOverlayStartY = event.rawY
-                    clickStartTime = System.currentTimeMillis()
                 } else {
                     handleActionDown(v, event)
                 }
-                val longPress = ViewConfiguration.getLongPressTimeout().toLong()
-                uiHandler.postDelayed(hudPressRunnable, longPress / 3)
-                uiHandler.postDelayed(hudLongPressRunnable, longPress)
+                val configuration = ViewConfiguration.get(activity)
+                gestures.down(
+                    event.eventTime, event.rawX, event.rawY, event.x, event.y, configuration.scaledDoubleTapSlop,
+                    single = perfOverlaySingleTapEnabled,
+                    double = perfOverlayDoubleTapEnabled,
+                    longPress = perfOverlayLongPressEnabled
+                )
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                if (hudLongPressFired) return true
-                val slop = ViewConfiguration.get(activity).scaledTouchSlop
-                if (abs(event.rawX - perfOverlayStartX) > slop || abs(event.rawY - perfOverlayStartY) > slop) {
-                    cancelHudPress()
+                if (!overlayTouchActive) return true
+                if (movedBeyondSlop(event)) {
+                    gestures.moveBeyondSlop()
+                    hudView?.clearPressed()
                 }
-                return if (docked) true else handleActionMove(v, event)
+                if (!docked && isDraggingPerfOverlay) handleActionMove(v, event)
+                return true
             }
             MotionEvent.ACTION_UP -> {
-                cancelHudPress()
-                if (hudLongPressFired) {
-                    isDraggingPerfOverlay = false
-                    return true
+                if (!overlayTouchActive) return true
+                overlayTouchActive = false
+                if (movedBeyondSlop(event)) {
+                    gestures.moveBeyondSlop()
                 }
+                hudView?.clearPressed()
                 if (docked) {
                     isDraggingPerfOverlay = false
-                    if (isClick(event)) handleClickEvent()
-                    return true
+                } else if (isDraggingPerfOverlay) {
+                    handleActionUp(v, event)
                 }
-                return handleActionUp(v, event)
+                gestures.up(event.eventTime)
+                return true
             }
             MotionEvent.ACTION_CANCEL -> {
-                if (docked || hudLongPressFired || !isDraggingPerfOverlay) {
-                    cancelHudPress()
-                    isDraggingPerfOverlay = false
-                    hideSnapGuides()
-                } else {
-                    cancelOverlayDrag(v)
-                }
+                cancelOverlayInteraction()
+                return true
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                cancelOverlayInteraction()
                 return true
             }
         }
         return false
     }
 
-    private fun clearHudPress() {
-        uiHandler.removeCallbacks(hudPressRunnable)
-        hudView?.clearPressed()
-    }
-
-    private fun cancelHudPress() {
-        uiHandler.removeCallbacks(hudLongPressRunnable)
-        clearHudPress()
+    private fun movedBeyondSlop(event: MotionEvent): Boolean {
+        val slop = ViewConfiguration.get(activity).scaledTouchSlop
+        return abs(event.rawX - perfOverlayStartX) > slop || abs(event.rawY - perfOverlayStartY) > slop
     }
 
     private fun onHudLongPress() {
         val overlay = performanceOverlayView ?: return
-        val hud = hudView ?: return
+        val hud = hudView.takeIf { isHudStyle() }
+        if (hud == null) currentPerformanceInfo?.let { lastHudSnapshot = buildHudSnapshot(it) }
         if (currentHudLayout != PerfHudLayout.DOCK && isDraggingPerfOverlay && !perfOverlayMoved) {
             restoreOverlayLayout(overlay)
         }
-        hudLongPressFired = true
         isDraggingPerfOverlay = false
         hideSnapGuides()
-        lastClickTime = 0
         applyDraggingVisualFeedback(overlay, false)
         overlay.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-        val target = hud.targetAt(hudTouchX - hud.left, hudTouchY - hud.top) ?: PerfHudTarget.DIAGNOSIS
-        clearHudPress()
+        val target = hud?.targetAt(hudTouchX - hud.left, hudTouchY - hud.top) ?: PerfHudTarget.DIAGNOSIS
+        hud?.clearPressed()
         overlayPrefs.edit { putBoolean(KEY_HUD_LONG_PRESS_USED, true) }
         showHudTargetInfo(target)
     }
 
     private fun showHudTargetInfo(target: PerfHudTarget) {
         if (infoSheets.showFor(target)) return
+        showManagerTargetInfo(target)
+    }
+
+    private fun showManagerTargetInfo(target: PerfHudTarget) {
         when (target) {
             PerfHudTarget.RESOLUTION -> showResolutionInfo()
             PerfHudTarget.DECODER -> showDecoderInfo()
@@ -2215,8 +2437,6 @@ class PerformanceOverlayManager(
     ).toInt()
 
     companion object {
-        private const val CLICK_THRESHOLD = 10
-        private const val DOUBLE_CLICK_TIMEOUT = 300
         private const val DELAYED_SHOW_MS = 1000L
         private const val CLOCK_SECOND_UPDATE_MS = 1000L
         private const val CLOCK_MINUTE_MS = 60_000L
@@ -2234,6 +2454,7 @@ class PerformanceOverlayManager(
         private const val KEY_GUIDE_Y = "guide_y"
         private const val FULL_MOON_TOLERANCE = 1.0 / 29.53
         private const val KEY_HUD_HINT_SHOWN = "hud_hint_shown"
+        private const val KEY_LAST_MODE_LOCKED = "last_mode_locked"
         private const val KEY_HUD_LONG_PRESS_USED = "hud_long_press_used"
         private const val TV_COMPACT_TEXT_SCALE = 0.85f
 
@@ -2243,6 +2464,8 @@ class PerformanceOverlayManager(
                     context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
                     context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK_ONLY)
         }
+        private const val KEY_LEGACY_ORIENTATION = "layout_orientation"
+        private const val KEY_DEFAULT_ORIENTATION = "list_perf_overlay_orientation"
 
         private val DECODER_TYPE_MAP = mapOf(
             "avc" to DecoderTypeInfo("H.264/AVC", "AVC"),
