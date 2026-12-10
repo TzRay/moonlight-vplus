@@ -22,7 +22,8 @@ class SmartAudioRenderer(
     private val enableSystemAudioHaptics: Boolean = false,
     private val onSystemAudioHapticsActiveChanged: (Boolean) -> Unit = {},
     private val onAudioPresentationClock: (framePosition: Long, systemNanoTime: Long, sampleRate: Int) -> Unit = { _, _, _ -> },
-    private val useAc3Iec61937: Boolean = false
+    private val useAc3Iec61937: Boolean = false,
+    private val compensateMatDrift: Boolean = false
 ) : AudioRenderer, MatCarrierConsumer {
 
     @Volatile private var delegate: AudioRenderer? = null
@@ -60,7 +61,7 @@ class SmartAudioRenderer(
     ): Int {
         onAudioPresentationClock(-1L, -1L, 0)
         if (codec == MoonBridge.AUDIO_CODEC_MAT_LIVE) {
-            val mat = MatPassthroughRenderer(context)
+            val mat = MatPassthroughRenderer(context, compensateMatDrift)
             val result = mat.setup(audioConfiguration, sampleRate, samplesPerFrame, codec, bitrate)
             if (result == 0) install(mat) else mat.cleanup()
             return result

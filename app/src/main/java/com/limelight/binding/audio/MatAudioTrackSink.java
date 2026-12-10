@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @RequiresApi(Build.VERSION_CODES.N)
 public final class MatAudioTrackSink implements MatCarrierPlayer.Sink {
     private final Context context;
+    private final MatClockDrift drift;
     private AudioTrack track;
     private long wraps, previousLow;
     private int routeId = -1;
@@ -46,7 +47,12 @@ public final class MatAudioTrackSink implements MatCarrierPlayer.Sink {
             throw new InterruptedException("MAT HDMI preparation cancelled");
     }
     private volatile String diagnostics = "not opened";
-    public MatAudioTrackSink(Context context) { this.context = context.getApplicationContext(); }
+    public MatAudioTrackSink(Context context) { this(context, new MatClockDrift(false)); }
+    MatAudioTrackSink(Context context, MatClockDrift drift) {
+        this.context = context.getApplicationContext();
+        this.drift = drift;
+    }
+    @Override public MatClockDrift clockDrift() { return drift; }
     private static AudioAttributes attributes() {
         return new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build();
@@ -129,6 +135,7 @@ public final class MatAudioTrackSink implements MatCarrierPlayer.Sink {
         // Older platforms expose capacity but not an explicit start threshold.
         startThresholdFrames = Build.VERSION.SDK_INT >= 31 ? track.getStartThresholdInFrames() :
                 track.getBufferSizeInFrames();
+        drift.configure(Math.min(track.getBufferCapacityInFrames(), track.getBufferSizeInFrames()), startThresholdFrames);
         diagnostics = "IEC61937 192000Hz 7.1; requestedBuffer=" + buffer +
                 "; openUs=" + openUs + "; focusUs=" + focusUs +
                 "; minimumBufferBytes=" + min + "; actualBufferFrames=" + track.getBufferSizeInFrames() +
@@ -212,6 +219,7 @@ public final class MatAudioTrackSink implements MatCarrierPlayer.Sink {
                 "; bufferFrames=" + track.getBufferSizeInFrames() +
                 "; submittedCarrierFrames=" + submittedFrames +
                 "; queuedCarrierFrames=" + queued +
+                drift.diagnostics(now) +
                 "; minQueuedCarrierFrames=" + (minimumQueued == Long.MAX_VALUE ? queued : minimumQueued) +
                 "; maxQueuedCarrierFrames=" + maximumQueued +
                 "; maxWriteGapUs=" + maxWriteGap / 1000 +

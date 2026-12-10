@@ -425,6 +425,11 @@
                 android:entries="@array/audio_codec_names"
                 android:entryValues="@array/audio_codec_values"
                 android:defaultValue="auto" />
+            <CheckBoxPreference
+                android:key="checkbox_mat_clock_drift"
+                android:title="@string/mat_clock_drift_title"
+                android:summary="@string/mat_clock_drift_summary"
+                android:defaultValue="false" />
             <ListPreference
                 android:key="list_audio_passthrough_buffer"
                 android:dependency="checkbox_enable_audio_passthrough"

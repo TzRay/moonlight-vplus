@@ -4264,6 +4264,7 @@ class StreamSettings : ThemedAppCompatActivity() {
                 ?: return
             val codec = findPreference<ListPreference>(PreferenceConfiguration.AUDIO_CODEC_PREF_STRING)
             val liveMat = passthrough.isChecked && codec?.value == "mat_live"
+            updateRuntimeVisibility(findPreference(PreferenceConfiguration.MAT_DRIFT_PREF), liveMat)
             // MAT uses its own carrier buffers and never enters the AC3 wrapper.
             updateRuntimeVisibility(findPreference("list_audio_passthrough_buffer"), !liveMat)
             updateRuntimeVisibility(findPreference("checkbox_ac3_iec61937"), !liveMat)

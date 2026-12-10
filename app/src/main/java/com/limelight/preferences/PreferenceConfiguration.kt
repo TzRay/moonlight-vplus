@@ -213,6 +213,7 @@ class PreferenceConfiguration {
     var audioCodecBitrate: Int = 0
     /** AC3 passthrough AudioTrack buffer size in bytes — trade jitter resilience for latency. */
     var audioPassthroughBufferBytes: Int = 16 * 1024
+    var compensateMatDrift: Boolean = false
     var useAc3Iec61937: Boolean = false
     var framePacing = 0
     var enableHostCadencePreciseSync = false // 精确同步·两步 host-cadence 呈现（仅精确同步模式生效）
@@ -865,6 +866,7 @@ class PreferenceConfiguration {
         const val AUDIO_CONFIG_PREF_STRING = "list_audio_config"
         /** Audio codec preference: "auto" | "opus" | "ac3" | "eac3" | "pcm" | "mat_live". */
         const val AUDIO_CODEC_PREF_STRING = "list_audio_codec"
+        const val MAT_DRIFT_PREF = "checkbox_mat_clock_drift"
         const val DEFAULT_AUDIO_CODEC = "auto"
         /** "low" (8KB ~96ms) | "normal" (16KB ~160ms) | "high" (32KB ~320ms) */
         const val AUDIO_PASSTHROUGH_BUFFER_PREF_STRING = "list_audio_passthrough_buffer"
@@ -1614,6 +1616,7 @@ class PreferenceConfiguration {
             //   * 7.1+ -> AC3/E-AC3 clamp to 5.1 first; PCM_S16 can carry
             //             LPCM 7.1 / 7.1.4 if the Android HDMI route accepts it.
             val audioCodec = prefs.getString(AUDIO_CODEC_PREF_STRING, DEFAULT_AUDIO_CODEC) ?: DEFAULT_AUDIO_CODEC
+            config.compensateMatDrift = prefs.getBoolean(MAT_DRIFT_PREF, false)
             if (!enableAudioPassthrough || audioCodec == "opus" || audioCodec == "mat_live") {
                 // MAT AUTO can negotiate Opus when the host has no live source.
                 config.audioConfiguration = coerceSupportedAudioConfiguration(config.audioConfiguration)

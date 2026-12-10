@@ -24,7 +24,7 @@ internal class MatPreparationCancellation(
 }
 
 /** Only authenticated mat-live-v1 carrier cycles enter this sink. */
-class MatPassthroughRenderer(private val context: Context) : AudioRenderer, MatCarrierConsumer {
+class MatPassthroughRenderer(private val context: Context, private val compensateDrift: Boolean = false) : AudioRenderer, MatCarrierConsumer {
     @Volatile private var session: MatPlaybackSession? = null
     override fun setup(audioConfiguration: MoonBridge.AudioConfiguration, sampleRate: Int,
                        samplesPerFrame: Int, codec: Int, bitrate: Int): Int {
@@ -39,7 +39,8 @@ class MatPassthroughRenderer(private val context: Context) : AudioRenderer, MatC
             preparation != 0L && MoonBridge.isMatAudioPreparationCancelled(preparation)
         }
         return try {
-            val prepared = MatPlaybackSession(MatAudioTrackSink(context), false, cancelled)
+            val drift = MatLivePauseProbe.createController(compensateDrift)
+            val prepared = MatPlaybackSession(MatAudioTrackSink(context, drift), false, cancelled)
             if (!cancelled.finish() || prepared.player().state() != MatCarrierPlayer.State.RUNNING) {
                 prepared.close()
                 return -1
@@ -65,7 +66,7 @@ class MatPassthroughRenderer(private val context: Context) : AudioRenderer, MatC
             val player = current.player()
             try { current.close() } finally {
                 session = null
-                LimeLog.info("MAT IEC final state=${player.state()} received=${player.receivedCycles()} written=${player.writtenCycles()} submittedBytes=${player.submittedBytes()} peakQueue=${player.peakQueue()} maxCopyUs=${player.maxCopyUs()} maxEnqueueUs=${player.maxEnqueueUs()} drained=${player.drained()} error=${player.error()} closeError=${player.closeError()}")
+                LimeLog.info("MAT IEC final state=${player.state()} received=${player.receivedCycles()} written=${player.writtenCycles()} insertedCycles=${player.insertedCycles()} droppedCycles=${player.droppedCycles()} submittedBytes=${player.submittedBytes()} peakQueue=${player.peakQueue()} maxCopyUs=${player.maxCopyUs()} maxEnqueueUs=${player.maxEnqueueUs()} drained=${player.drained()} error=${player.error()} closeError=${player.closeError()}")
                 LimeLog.info("MAT IEC startup: firstPayloadNanos=${player.firstPayloadNanos()} playNanos=${player.playNanos()} firstObservedHeadNanos=${player.firstPlayedNanos()} primedCarrierFrames=${player.primedFrames()}")
             }
         }
