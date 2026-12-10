@@ -553,17 +553,18 @@ public class MatCarrierPlayerTest {
     }
 
     @Test(timeout = 6000) public void lateCancelledConstructorRetainsWriterOwnershipUntilRelease() throws Exception {
-        CountDownLatch preparing = new CountDownLatch(1), release = new CountDownLatch(1), closedLatch = new CountDownLatch(1);
+        CountDownLatch preparing = new CountDownLatch(1), release = new CountDownLatch(1);
+        Thread[] writer = new Thread[1];
         java.util.concurrent.atomic.AtomicBoolean cancel = new java.util.concurrent.atomic.AtomicBoolean();
         Sink old = new Sink() {
             @Override public void prepare(java.util.function.BooleanSupplier cancelled) {
+                writer[0] = Thread.currentThread();
                 preparing.countDown();
                 for (;;) {
                     try { release.await(); break; } catch (InterruptedException ignored) {}
                 }
                 if (!cancelled.getAsBoolean()) prepared = true; // Late open may only acquire focus while active.
             }
-            @Override public void close() { super.close(); closedLatch.countDown(); }
         };
         java.util.concurrent.FutureTask<MatPlaybackSession> setup = new java.util.concurrent.FutureTask<>(
                 () -> new MatPlaybackSession(old, false, cancel::get));
@@ -579,8 +580,12 @@ public class MatCarrierPlayerTest {
             }
             try { new MatPlaybackSession(next); fail(); }
             catch (MatCarrierPlayer.CleanupPending expected) { assertFalse(next.prepared); }
-        } finally { release.countDown(); }
-        assertTrue(closedLatch.await(1, TimeUnit.SECONDS));
+        } finally {
+            release.countDown();
+            if (writer[0] != null) writer[0].join(1000);
+        }
+        assertFalse(writer[0].isAlive());
+        assertTrue(old.closed);
         assertFalse(old.prepared);
         assertEquals(0, old.playCalls);
     }
@@ -687,7 +692,7 @@ public class MatCarrierPlayerTest {
             new MatPlaybackSession(sink);
             fail("Unsupported output must fail setup");
         } catch (IllegalStateException expected) {
-            assertTrue(expected.getMessage().contains("unsupported HDMI route"));
+            assertTrue(expected.toString(), expected.getMessage().contains("unsupported HDMI route"));
         }
         assertTrue(sink.closed);
     }
