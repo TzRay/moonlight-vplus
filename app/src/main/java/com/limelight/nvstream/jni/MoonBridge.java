@@ -336,11 +336,12 @@ public class MoonBridge {
 
     public static int bridgeDrSubmitDecodeUnit(byte[] decodeUnitData, int decodeUnitLength, int decodeUnitType,
                                                int frameNumber, int frameType, char frameHostProcessingLatency,
-                                               long receiveTimeUs, long enqueueTimeUs, long hostPresentationTimeUs) {
+                                               long receiveTimeUs, long enqueueTimeUs, long hostPresentationTimeUs,
+                                               boolean hasSenderTimestamp) {
         if (videoRenderer != null) {
             return videoRenderer.submitDecodeUnit(decodeUnitData, decodeUnitLength,
                     decodeUnitType, frameNumber, frameType, frameHostProcessingLatency, receiveTimeUs, enqueueTimeUs,
-                    hostPresentationTimeUs);
+                    hostPresentationTimeUs, hasSenderTimestamp);
         }
         else {
             return DR_OK;
@@ -350,10 +351,10 @@ public class MoonBridge {
     public static int bridgeDrSubmitPyrowaveDecodeUnit(byte[] data, int length, int type,
                                                        int frameNumber, int frameType, char hostLatency,
                                                        long receiveTimeUs, long enqueueTimeUs, long presentationTimeUs,
-                                                       byte[] metadata) {
+                                                       byte[] metadata, int locallyDiscardedFrames) {
         if (videoRenderer == null) return DR_OK;
         return videoRenderer.submitPyrowaveDecodeUnit(data, length, type, frameNumber, frameType,
-                hostLatency, receiveTimeUs, enqueueTimeUs, presentationTimeUs, metadata);
+                hostLatency, receiveTimeUs, enqueueTimeUs, presentationTimeUs, metadata, locallyDiscardedFrames);
     }
 
     public static java.util.function.BooleanSupplier matPreparationCancellation() {

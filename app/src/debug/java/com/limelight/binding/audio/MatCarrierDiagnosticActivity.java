@@ -37,8 +37,9 @@ public final class MatCarrierDiagnosticActivity extends Activity {
         String sha256 = getIntent().getStringExtra("sha256");
         int skip = getIntent().getIntExtra("skip_cycles", 0);
         int seconds = getIntent().getIntExtra("replay_seconds", 0);
+        boolean pauseProbe = getIntent().getBooleanExtra("pause_probe", false);
         update("MAT sample comparison\n" + sample + "\nPreparing playback…");
-        playback = new Thread(() -> play(sample, sha256, skip, seconds), "mat-sample-diagnostic");
+        playback = new Thread(() -> play(sample, sha256, skip, seconds, pauseProbe), "mat-sample-diagnostic");
         playback.start();
     }
 
@@ -47,7 +48,7 @@ public final class MatCarrierDiagnosticActivity extends Activity {
     }
 
     @RequiresApi(Build.VERSION_CODES.N)
-    private void play(String sample, String expected, int skip, int seconds) {
+    private void play(String sample, String expected, int skip, int seconds, boolean pauseProbe) {
         JSONObject result = new JSONObject();
         MatPlaybackSession session = null;
         try {
@@ -56,17 +57,27 @@ public final class MatCarrierDiagnosticActivity extends Activity {
                 throw new IllegalArgumentException("Explicit sample basename and SHA256 required");
             File file = new File(new File(getFilesDir(), "mat-diagnostic"), sample);
             if (seconds < 0 || seconds > 1800) throw new IllegalArgumentException("Invalid replay duration");
+            if (pauseProbe && seconds < 12) throw new IllegalArgumentException("Pause probe needs at least 12 seconds");
             try (RandomAccessFile input = new RandomAccessFile(file, "r")) {
                 MatCarrierSample recording = new MatCarrierSample(input, expected, skip);
                 int count = seconds == 0 ? recording.cycles : seconds * 50;
                 MessageDigest replayDigest = MessageDigest.getInstance("SHA-256");
                 result.put("sample", sample).put("sourceSha256", recording.sourceSha256).put("skipCycles", skip)
                         .put("selectedSha256", recording.selectedSha256).put("cycles", count)
-                        .put("receiverAtmosVerified", false).put("startedAtMs", System.currentTimeMillis());
+                        .put("pauseProbe", pauseProbe).put("receiverAtmosVerified", false)
+                        .put("startedAtMs", System.currentTimeMillis());
                 LimeLog.info("MAT_DIAGNOSTIC_BEGIN " + result);
                 update("MAT sample comparison\n" + sample + "\nSkip cycles: " + skip +
                         "\nPlaying " + (count * .02) + " seconds\nReceiver Atmos recognition is not measured here.");
-                session = new MatPlaybackSession(new MatAudioTrackSink(this), true);
+                MatClockDrift probe = new MatClockDrift(false) {
+                    @Override Action atBoundary(long index, long now) {
+                        if (!pauseProbe || !probeAt(index)) return Action.KEEP;
+                        LimeLog.info("MAT_PAUSE_PROBE inputIndex=" + index);
+                        update("MAT Pause Burst at " + (index / 50.0) + " s");
+                        return Action.INSERT;
+                    }
+                };
+                session = new MatPlaybackSession(new MatAudioTrackSink(this, probe), true);
                 long nextCycle = System.nanoTime();
                 for (int index = 0; index < count; index++) {
                     if (Thread.currentThread().isInterrupted()) throw new InterruptedException("Diagnostic cancelled");
@@ -76,7 +87,13 @@ public final class MatCarrierDiagnosticActivity extends Activity {
                     }
                     recording.readReplayCycle(index);
                     byte[] cycle = recording.cycle;
-                    if (seconds > 0) replayDigest.update(cycle);
+                    if (seconds > 0) {
+                        if (pauseProbe && probeAt(index)) {
+                            int pc = (cycle[4] & 255) | ((cycle[5] & 255) << 8);
+                            replayDigest.update(MatCarrierPlayer.pauseCarrier(pc));
+                        }
+                        replayDigest.update(cycle);
+                    }
                     if (!session.offerMatCycle(cycle, cycle.length, 1, 1, index, index * 960L))
                         throw new IllegalStateException(session.player().error());
                 }
@@ -88,7 +105,7 @@ public final class MatCarrierDiagnosticActivity extends Activity {
                 String expectedSubmission = seconds == 0 ? recording.selectedSha256 : MatCarrierPlayer.hex(replayDigest.digest());
                 if (!expectedSubmission.equals(player.submittedSha256()))
                     throw new IllegalStateException("Submitted bytes differ from selected sample");
-                result.put("result", "PLAYED_BYTE_EXACT");
+                result.put("result", pauseProbe ? "PLAYED_WITH_VERIFIED_PAUSES" : "PLAYED_BYTE_EXACT");
             }
         } catch (Exception e) {
             try { result.put("result", "FAILED").put("error", e.toString()); }
@@ -98,6 +115,7 @@ public final class MatCarrierDiagnosticActivity extends Activity {
                 MatCarrierPlayer player = session.player();
                 try {
                     result.put("acceptedCycles", player.receivedCycles()).put("peakQueue", player.peakQueue())
+                            .put("insertedCycles", player.insertedCycles()).put("droppedCycles", player.droppedCycles())
                             .put("writtenCycles", player.writtenCycles()).put("submittedBytes", player.submittedBytes())
                             .put("primedFrames", player.primedFrames()).put("maxEnqueueUs", player.maxEnqueueUs());
                 } catch (Exception ignored) { }
@@ -119,6 +137,9 @@ public final class MatCarrierDiagnosticActivity extends Activity {
         LimeLog.info("MAT_DIAGNOSTIC_END " + result);
         update("MAT sample comparison\n" + result + "\n\nThis checks playback submission, not receiver Atmos recognition.");
     }
+
+    // Debug receiver compatibility test; offset the markers from the 3-second sample loop boundary.
+    private static boolean probeAt(long index) { return index >= 525 && (index - 525) % 500 == 0; }
 
     @Override public void onDestroy() {
         if (playback != null) playback.interrupt();

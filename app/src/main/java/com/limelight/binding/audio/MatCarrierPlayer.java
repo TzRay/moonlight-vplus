@@ -6,6 +6,7 @@ import java.nio.ShortBuffer;
 import java.security.MessageDigest;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -26,6 +27,7 @@ public final class MatCarrierPlayer implements MatCarrierConsumer, AutoCloseable
         default String preparationDetail() { return ""; }
         /** Carrier frames needed before play, or zero to prime until a short write. */
         default long startThresholdFrames() { return 0; }
+        default MatClockDrift clockDrift() { return new MatClockDrift(false); }
         void play() throws Exception;
         /** Non-blocking; count and return value are 16-bit words, not bytes. */
         int write(short[] words, int offset, int count) throws Exception;
@@ -59,6 +61,9 @@ public final class MatCarrierPlayer implements MatCarrierConsumer, AutoCloseable
         }
     }
     private final Sink sink;
+    private final MatClockDrift drift;
+    private final LongSupplier clock;
+    private Slot pause;
     private final byte[] carrierCopy = new byte[CYCLE_BYTES];
     private final ShortBuffer carrierWords = ByteBuffer.wrap(carrierCopy).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();
     private final BooleanSupplier cancelled;
@@ -101,15 +106,21 @@ public final class MatCarrierPlayer implements MatCarrierConsumer, AutoCloseable
     public MatCarrierPlayer(Sink sink) { this(sink, false); }
     MatCarrierPlayer(Sink sink, boolean verifyWrites) { this(sink, verifyWrites, () -> false); }
     MatCarrierPlayer(Sink sink, boolean verifyWrites, BooleanSupplier cancelled) {
-        this(sink, OUTPUT_QUEUE_CYCLES, 1000, 3000, verifyWrites, cancelled);
+        this(sink, verifyWrites, cancelled, System::nanoTime);
+    }
+    MatCarrierPlayer(Sink sink, boolean verifyWrites, BooleanSupplier cancelled, LongSupplier clock) {
+        this(sink, OUTPUT_QUEUE_CYCLES, 1000, 3000, verifyWrites, cancelled, clock);
     }
     public MatCarrierPlayer(Sink sink, int capacity, long stallMs, long drainMs) {
-        this(sink, capacity, stallMs, drainMs, false, () -> false);
+        this(sink, capacity, stallMs, drainMs, false, () -> false, System::nanoTime);
     }
-    private MatCarrierPlayer(Sink sink, int capacity, long stallMs, long drainMs, boolean verifyWrites, BooleanSupplier cancelled) {
+    private MatCarrierPlayer(Sink sink, int capacity, long stallMs, long drainMs, boolean verifyWrites,
+                             BooleanSupplier cancelled, LongSupplier clock) {
         if (sink == null || capacity < 1 || capacity > OUTPUT_QUEUE_CYCLES || stallMs < 1 || drainMs < 1)
             throw new IllegalArgumentException("Invalid MAT output bounds");
         this.sink = sink;
+        this.drift = sink.clockDrift();
+        this.clock = clock;
         this.cancelled = cancelled;
         this.verifyWrites = verifyWrites;
         pending = new ArrayBlockingQueue<>(capacity);
@@ -194,7 +205,7 @@ public final class MatCarrierPlayer implements MatCarrierConsumer, AutoCloseable
         if (!canWrite() || playNanos != 0) return;
         primedFrames = submittedBytes / 16;
         sink.play();
-        playNanos = System.nanoTime();
+        playNanos = clock.getAsLong();
         stallSince = playNanos;
     }
     private void checkPlayhead(long now) throws Exception {
@@ -209,7 +220,62 @@ public final class MatCarrierPlayer implements MatCarrierConsumer, AutoCloseable
         } else if (submittedBytes > head * 16 && now - stallSince > stallNanos) {
             throw new IllegalStateException("IEC playhead stalled");
         }
+        if (firstPlayedNanos != 0 && state == State.RUNNING) {
+            drift.observe(now, submittedBytes / 16 - head, pending.size());
+        }
         nextHeadCheck = now + TimeUnit.MILLISECONDS.toNanos(50);
+    }
+    static byte[] pauseCarrier(int carrierPc) {
+        // IEC 61937-1/-2/-9: one burst every four stereo IEC 60958 frames.
+        // One Android eight-channel carrier frame holds those eight 16-bit words.
+        byte[] bytes = new byte[CYCLE_BYTES];
+        ShortBuffer words = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();
+        for (int offset = 0; offset < words.capacity(); offset += CHANNELS) {
+            words.put(offset, (short)0xf872);
+            words.put(offset + 1, (short)0x4e1f);
+            words.put(offset + 2, (short)((carrierPc & 0xe000) | 3));
+            words.put(offset + 3, (short)32); // Pd for Pause is in bits.
+        }
+        words.put(4, (short)960); // Only the first burst advertises the 20 ms audio gap at 48 kHz.
+        return bytes;
+    }
+    private Slot pauseFor(Slot next) {
+        int pc = next.words[2];
+        if (pause == null || ((pause.words[2] ^ pc) & 0xe000) != 0) {
+            byte[] bytes = pauseCarrier(pc);
+            pause = new Slot(verifyWrites);
+            ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(pause.words);
+            if (verifyWrites) System.arraycopy(bytes, 0, pause.diagnosticBytes, 0, CYCLE_BYTES);
+        }
+        return pause;
+    }
+    private boolean writeCarrier(Slot slot, long startThresholdFrames, MessageDigest digest) throws Exception {
+        int offset = 0;
+        long lastWrite = System.nanoTime();
+        while (offset < slot.words.length && canWrite()) {
+            int requested = slot.words.length - offset;
+            int n = sink.write(slot.words, offset, requested);
+            if (n < 0 || n > requested || n % CHANNELS != 0)
+                throw new IllegalStateException("Invalid IEC write result: " + n);
+            long now = System.nanoTime();
+            if (n == 0) {
+                if (now - lastWrite > stallNanos) throw new IllegalStateException("IEC write made no progress");
+                Thread.sleep(1);
+            } else {
+                if (submittedBytes <= lastHead * 16) stallSince = clock.getAsLong();
+                if (digest != null) digest.update(slot.diagnosticBytes, offset * 2, n * 2);
+                offset += n; submittedBytes += n * 2L; lastWrite = now;
+            }
+            // A paused device may accept only part of the current cycle.
+            if (active() && playNanos == 0 && submittedBytes > 0 &&
+                    (n < requested || (startThresholdFrames > 0 && submittedBytes / 16 >= startThresholdFrames))) {
+                beginPlayback();
+            }
+            checkPlayhead(clock.getAsLong());
+        }
+        if (offset != slot.words.length) return false;
+        writtenCycles++;
+        return true;
     }
     private void run() {
         MessageDigest digest = null;
@@ -224,37 +290,23 @@ public final class MatCarrierPlayer implements MatCarrierConsumer, AutoCloseable
                 Slot slot = pending.poll(10, TimeUnit.MILLISECONDS);
                 if (slot == null) {
                     if (state == State.DRAINING && pending.isEmpty()) break;
-                    checkPlayhead(System.nanoTime());
+                    checkPlayhead(clock.getAsLong());
                     continue;
                 }
                 synchronized (this) { notifyAll(); }
                 try {
-                    int offset = 0;
-                    long lastWrite = System.nanoTime();
-                    while (offset < slot.words.length && canWrite()) {
-                        int requested = slot.words.length - offset;
-                        int n = sink.write(slot.words, offset, requested);
-                        if (n < 0 || n > requested || n % CHANNELS != 0)
-                            throw new IllegalStateException("Invalid IEC write result: " + n);
-                        long now = System.nanoTime();
-                        if (n == 0) {
-                            if (now - lastWrite > stallNanos) throw new IllegalStateException("IEC write made no progress");
-                            Thread.sleep(1);
-                        } else {
-                            if (submittedBytes <= lastHead * 16) stallSince = now;
-                            if (digest != null) digest.update(slot.diagnosticBytes, offset * 2, n * 2);
-                            offset += n; submittedBytes += n * 2L; lastWrite = now;
-                        }
-                        if (active() && playNanos == 0 && submittedBytes > 0 &&
-                                (n < requested || (startThresholdFrames > 0 &&
-                                        submittedBytes / 16 >= startThresholdFrames))) {
-                            // Real device capacity can split a cycle. Start before retrying
-                            // its tail; waiting for the complete slot here would deadlock.
-                            beginPlayback();
-                        }
-                        checkPlayhead(System.nanoTime());
+                    long inputIndex = writtenCycles + drift.droppedCycles - drift.insertedCycles;
+                    MatClockDrift.Action action = state == State.RUNNING && firstPlayedNanos != 0 ?
+                            drift.atBoundary(inputIndex, clock.getAsLong()) : MatClockDrift.Action.KEEP;
+                    if (action == MatClockDrift.Action.DROP) {
+                        drift.droppedCycles++;
+                        continue;
                     }
-                    if (offset == slot.words.length) writtenCycles++;
+                    if (action == MatClockDrift.Action.INSERT) {
+                        if (!writeCarrier(pauseFor(slot), startThresholdFrames, digest)) break;
+                        drift.didInsert(inputIndex);
+                    }
+                    writeCarrier(slot, startThresholdFrames, digest);
                 } finally { free.add(slot); }
             }
             if (state == State.DRAINING) {
@@ -270,7 +322,8 @@ public final class MatCarrierPlayer implements MatCarrierConsumer, AutoCloseable
                 }
                 synchronized (this) {
                     if (state == State.DRAINING) {
-                        if (writtenCycles != receivedCycles) throw new IllegalStateException("MAT EOS lost cycles");
+                        if (writtenCycles + drift.droppedCycles != receivedCycles + drift.insertedCycles)
+                            throw new IllegalStateException("MAT EOS lost cycles");
                         drained = true;
                     }
                 }
@@ -322,6 +375,8 @@ public final class MatCarrierPlayer implements MatCarrierConsumer, AutoCloseable
     public long submittedBytes() { return submittedBytes; }
     public long receivedCycles() { return receivedCycles; }
     public long writtenCycles() { return writtenCycles; }
+    public long insertedCycles() { return drift.insertedCycles; }
+    public long droppedCycles() { return drift.droppedCycles; }
     public int peakQueue() { return peakQueue; }
     public long firstPayloadNanos() { return firstPayloadNanos; }
     public long playNanos() { return playNanos; }

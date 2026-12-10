@@ -12,6 +12,150 @@ import static org.junit.Assert.*;
 
 /** Real player/session with a fake final audio device; no Dolby fixture or hardware. */
 public class MatCarrierPlayerTest {
+    /** One virtual input tick per 20 ms. The independent HDMI head can consume more or fewer frames. */
+    private static final class DriftSink implements MatCarrierPlayer.Sink {
+        static final int CAPACITY = 16388;
+        final MatClockDrift controller = new MatClockDrift(true);
+        final MessageDigest actual = MessageDigest.getInstance("SHA-256");
+        final byte[] scratch = new byte[MatCarrierPlayer.CYCLE_BYTES];
+        final java.nio.ShortBuffer capture = java.nio.ByteBuffer.wrap(scratch)
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer();
+        volatile long now = TimeUnit.SECONDS.toNanos(1), submitted, played, inputWritten;
+        volatile boolean playing, drain;
+        int pauseWrites;
+
+        DriftSink() throws Exception {}
+        @Override public void prepare() { controller.configure(CAPACITY, CAPACITY); }
+        @Override public long startThresholdFrames() { return CAPACITY; }
+        @Override public MatClockDrift clockDrift() { return controller; }
+        @Override public void play() { playing = true; }
+        @Override public int write(short[] words, int offset, int count) {
+            boolean pause = (words[2] & 31) == 3;
+            int n = playing ? count : (int)Math.min(count, (CAPACITY - submitted) * 8);
+            if (pause) {
+                n = Math.min(n, 8 * 512);
+                pauseWrites++;
+            }
+            capture.position(0);
+            capture.put(words, offset, n);
+            actual.update(scratch, 0, n * 2);
+            submitted += n / 8;
+            if (!pause && offset + n == words.length) inputWritten++;
+            return n;
+        }
+        @Override public long playedFrames() { return drain ? submitted : played; }
+        @Override public void close() {}
+        void tick(int consumption) {
+            if (playing) played = Math.min(submitted, played + consumption);
+            now += TimeUnit.MILLISECONDS.toNanos(20);
+        }
+    }
+
+    private void exerciseDrift(int driftPerCycle, boolean jitter) throws Exception {
+        DriftSink sink = new DriftSink();
+        byte[] bytes = carrier(17);
+        try (MatCarrierPlayer player = new MatCarrierPlayer(sink, true, () -> false, () -> sink.now)) {
+            player.start();
+            assertTrue(player.awaitReady(1000));
+            int count = 2150;
+            long originalLevel = 0;
+            for (int i = 0; i < count; i++) {
+                int delta = i >= 400 && i < 1050 ? driftPerCycle : 0;
+                if (jitter && (i == 650 || i == 651)) delta = 3000;
+                if (jitter && (i == 715 || i == 716)) delta = -3000;
+                sink.tick(MatCarrierPlayer.FRAMES_PER_CYCLE + delta);
+                bytes[8] = (byte)i;
+                bytes[9] = (byte)(i >> 8);
+                assertTrue(player.offerMatCycle(bytes, bytes.length, 1, 2, i, i * 960L));
+                // Pace the producer independently of JVM scheduling and of any extra output cycle.
+                long timeout = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+                while (sink.inputWritten + player.droppedCycles() < i + 1 ||
+                        player.writtenCycles() + player.droppedCycles() - player.insertedCycles() < i + 1) {
+                    if (System.nanoTime() >= timeout) fail("Writer failed to consume input " + i + ": " + player.error());
+                    Thread.yield();
+                }
+                if (i == 399) originalLevel = sink.submitted - sink.played;
+            }
+            assertEquals(DriftSink.CAPACITY, player.primedFrames());
+            assertEquals(driftPerCycle > 0 ? 1 : 0, player.insertedCycles());
+            assertEquals(driftPerCycle < 0 ? 1 : 0, player.droppedCycles());
+            assertTrue(Math.abs(sink.submitted - sink.played - originalLevel) < MatCarrierPlayer.FRAMES_PER_CYCLE);
+            if (driftPerCycle > 0) assertTrue(sink.pauseWrites > 1);
+            sink.drain = true;
+            assertTrue(player.endMatStream(count));
+            assertTrue(player.awaitCompletion(2000));
+            assertTrue(player.drained());
+            assertEquals(count, player.receivedCycles());
+            assertEquals(count + player.insertedCycles() - player.droppedCycles(), player.writtenCycles());
+            assertEquals(sink.submitted * 16, player.submittedBytes());
+            assertEquals(MatCarrierPlayer.hex(sink.actual.digest()), player.submittedSha256());
+        }
+    }
+
+    @Test(timeout = 20000) public void slowSupplyRestoresWatermarkWithOnePauseAndDrains() throws Exception {
+        exerciseDrift(8, false);
+    }
+    @Test(timeout = 20000) public void fastSupplyDropsOneWholeCycleAndDrains() throws Exception {
+        exerciseDrift(-8, false);
+    }
+    @Test(timeout = 20000) public void transientWriteOrArrivalJitterDoesNotCorrect() throws Exception {
+        exerciseDrift(0, true);
+    }
+
+    @Test public void measuredSlowClockKeepsItsReserveAcrossFourHours() {
+        MatClockDrift controller = new MatClockDrift(true);
+        controller.configure(DriftSink.CAPACITY, DriftSink.CAPACITY);
+        long minimum = DriftSink.CAPACITY;
+        for (int cycle = 0; cycle < 4 * 3600 * 50; cycle++) {
+            // 12.8 ppm at 192 kHz consumes 0.049152 extra frames per input cycle.
+            long consumedByDrift = cycle * 49152L / 1000000;
+            long reserve = DriftSink.CAPACITY + controller.insertedCycles * MatCarrierPlayer.FRAMES_PER_CYCLE - consumedByDrift;
+            minimum = Math.min(minimum, reserve);
+            long now = TimeUnit.MILLISECONDS.toNanos(1000L + cycle * 20L);
+            if (cycle % 3 == 0) controller.observe(now, reserve, 0);
+            MatClockDrift.Action action = controller.atBoundary(cycle, now);
+            if (action == MatClockDrift.Action.INSERT) controller.didInsert(cycle);
+            else assertEquals(MatClockDrift.Action.KEEP, action);
+        }
+        assertEquals(9, controller.insertedCycles);
+        assertTrue(minimum > DriftSink.CAPACITY - MatCarrierPlayer.FRAMES_PER_CYCLE - 100);
+    }
+
+    @Test public void pauseSequenceHasACompleteBurstEveryFourIecFrames() {
+        byte[] pause = MatCarrierPlayer.pauseCarrier(0x4016);
+        assertEquals(61440, pause.length);
+        assertFalse(MatCarrierPlayer.validCarrier(pause, 0, pause.length));
+        for (int i = 0; i < pause.length; i += 16) {
+            byte[] expected = {0x72, (byte)0xf8, 0x1f, 0x4e, 3, 0x40, 32, 0,
+                    (byte)(i == 0 ? 0xc0 : 0), (byte)(i == 0 ? 3 : 0), 0, 0, 0, 0, 0, 0};
+            assertArrayEquals(expected, Arrays.copyOfRange(pause, i, i + 16));
+        }
+    }
+
+    @Test public void persistentPendingInputRequiresFreshWindowsAndCooldownAfterEachDrop() {
+        MatClockDrift control = new MatClockDrift(true);
+        MatClockDrift monitor = new MatClockDrift(false);
+        control.configure(16388, 16388);
+        monitor.configure(16388, 16388);
+        long lastDrop = 0;
+        int drops = 0;
+        for (int tick = 1; tick <= 1600; tick++) {
+            long now = TimeUnit.MILLISECONDS.toNanos(tick * 50L);
+            // The decoder queues two extra periods from 6 to 58 seconds, then catches up.
+            int pending = tick > 120 && tick <= 1160 ? 2 : 0;
+            control.observe(now, 20000, pending);
+            monitor.observe(now, 20000, pending);
+            assertEquals(MatClockDrift.Action.KEEP, monitor.atBoundary(tick, now));
+            if (control.atBoundary(tick, now) == MatClockDrift.Action.DROP) {
+                if (drops > 0) assertTrue(now - lastDrop >= TimeUnit.SECONDS.toNanos(25));
+                assertTrue(tick * 50 >= 15000);
+                assertTrue(tick * 50 < 65000);
+                lastDrop = now;
+                drops++;
+            }
+        }
+        assertEquals(2, drops);
+    }
     @Test(timeout = 3000) public void hdmiOpenWaitsForAnActualOutputAndIgnoresDuplicateNotifications() throws Exception {
         MatHdmiDevices.Availability state = new MatHdmiDevices.Availability();
         assertEquals(-1, state.await(-1, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(10)));
@@ -409,17 +553,18 @@ public class MatCarrierPlayerTest {
     }
 
     @Test(timeout = 6000) public void lateCancelledConstructorRetainsWriterOwnershipUntilRelease() throws Exception {
-        CountDownLatch preparing = new CountDownLatch(1), release = new CountDownLatch(1), closedLatch = new CountDownLatch(1);
+        CountDownLatch preparing = new CountDownLatch(1), release = new CountDownLatch(1);
+        Thread[] writer = new Thread[1];
         java.util.concurrent.atomic.AtomicBoolean cancel = new java.util.concurrent.atomic.AtomicBoolean();
         Sink old = new Sink() {
             @Override public void prepare(java.util.function.BooleanSupplier cancelled) {
+                writer[0] = Thread.currentThread();
                 preparing.countDown();
                 for (;;) {
                     try { release.await(); break; } catch (InterruptedException ignored) {}
                 }
                 if (!cancelled.getAsBoolean()) prepared = true; // Late open may only acquire focus while active.
             }
-            @Override public void close() { super.close(); closedLatch.countDown(); }
         };
         java.util.concurrent.FutureTask<MatPlaybackSession> setup = new java.util.concurrent.FutureTask<>(
                 () -> new MatPlaybackSession(old, false, cancel::get));
@@ -435,8 +580,12 @@ public class MatCarrierPlayerTest {
             }
             try { new MatPlaybackSession(next); fail(); }
             catch (MatCarrierPlayer.CleanupPending expected) { assertFalse(next.prepared); }
-        } finally { release.countDown(); }
-        assertTrue(closedLatch.await(1, TimeUnit.SECONDS));
+        } finally {
+            release.countDown();
+            if (writer[0] != null) writer[0].join(1000);
+        }
+        assertFalse(writer[0].isAlive());
+        assertTrue(old.closed);
         assertFalse(old.prepared);
         assertEquals(0, old.playCalls);
     }
@@ -543,7 +692,7 @@ public class MatCarrierPlayerTest {
             new MatPlaybackSession(sink);
             fail("Unsupported output must fail setup");
         } catch (IllegalStateException expected) {
-            assertTrue(expected.getMessage().contains("unsupported HDMI route"));
+            assertTrue(expected.toString(), expected.getMessage().contains("unsupported HDMI route"));
         }
         assertTrue(sink.closed);
     }

@@ -53,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -102,6 +103,7 @@ import androidx.compose.ui.semantics.testTag as semanticsTestTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.ViewCompat
@@ -177,6 +179,7 @@ private data class GameMenuPalette(
 internal fun GameMenuScreen(
     state: GameMenuComposeUiState,
     callbacks: GameMenuCallbacks,
+    specialKeyCallbacks: SpecialKeyPanelCallbacks = SpecialKeyPanelCallbacks(),
     hardwareFocusRequestToken: Int,
     guideDismissController: GameMenuGuideDismissController,
     useFabricTexture: Boolean = true,
@@ -207,6 +210,7 @@ internal fun GameMenuScreen(
         mutableStateOf(false)
     }
     var handledRestoreFocusRequestToken by remember { mutableIntStateOf(0) }
+    var handledPageFocusRequest by remember { mutableIntStateOf(0) }
     LaunchedEffect(appContext) {
         val (store, shouldShow) = withContext(Dispatchers.IO) {
             val loadedStore = FeatureGuideStore(appContext)
@@ -216,7 +220,11 @@ internal fun GameMenuScreen(
         guidePending = shouldShow
     }
     val maxMenuHeight = rememberGameMenuMaxHeight()
-    val maxMenuWidth = if (state.isSubmenu && state.pageLayout != GameMenuPageLayout.TOUCH_MODE) {
+    val maxMenuWidth = if (
+        state.isSubmenu &&
+        state.pageLayout != GameMenuPageLayout.TOUCH_MODE &&
+        state.pageLayout != GameMenuPageLayout.SPECIAL_KEYS
+    ) {
         AppOverlayWidths.compact
     } else {
         AppOverlayWidths.expanded
@@ -304,6 +312,7 @@ internal fun GameMenuScreen(
                         GameMenuContent(
                             state = state,
                             callbacks = callbacks,
+                            specialKeyCallbacks = specialKeyCallbacks,
                             wideLayout = wideLayout &&
                                 (!state.isSubmenu ||
                                     state.pageLayout == GameMenuPageLayout.TOUCH_MODE),
@@ -359,6 +368,7 @@ internal fun GameMenuScreen(
                 handledHardwareFocusRequestToken = handledHardwareFocusRequestToken,
                 guideActive = guideActive,
                 hasFocusTarget = state.options.isNotEmpty() ||
+                    state.pageLayout == GameMenuPageLayout.SPECIAL_KEYS ||
                     state.pageLayout == GameMenuPageLayout.TOUCH_MODE,
                 menuContentLaidOut = menuContentLaidOut,
                 menuHasFocus = menuHasFocus
@@ -389,6 +399,16 @@ internal fun GameMenuScreen(
 
     LaunchedEffect(state.restoreMicrophoneEntry, menuContentLaidOut) {
         if (state.restoreMicrophoneEntry && menuContentLaidOut) {
+            inputModeManager.requestInputMode(InputMode.Keyboard)
+            initialFocusRequester.requestFocus()
+        }
+    }
+
+    LaunchedEffect(state.pageFocusRequest, menuContentLaidOut, guideActive) {
+        if (state.pageFocusRequest > handledPageFocusRequest && menuContentLaidOut && !guideActive &&
+            state.controllerNavigationActive
+        ) {
+            handledPageFocusRequest = state.pageFocusRequest
             inputModeManager.requestInputMode(InputMode.Keyboard)
             initialFocusRequester.requestFocus()
         }
@@ -567,6 +587,7 @@ internal fun GameMenuTheme(content: @Composable () -> Unit) {
 private fun GameMenuContent(
     state: GameMenuComposeUiState,
     callbacks: GameMenuCallbacks,
+    specialKeyCallbacks: SpecialKeyPanelCallbacks,
     wideLayout: Boolean,
     maxMenuHeight: Dp,
     initialFocusRequester: FocusRequester,
@@ -578,11 +599,19 @@ private fun GameMenuContent(
     val menuScrollState = rememberScrollState()
     val wideTouchMode = wideLayout && state.pageLayout == GameMenuPageLayout.TOUCH_MODE
     val microphonePage = state.pageLayout == GameMenuPageLayout.MICROPHONE
+    val performancePage = state.pageLayout.isPerformancePage()
+    val specialKeysPage = state.pageLayout == GameMenuPageLayout.SPECIAL_KEYS
     val touchModeBackFocusRequester = remember { FocusRequester() }
 
-    DisposableEffect(microphonePage, menuScrollState) {
-        if (microphonePage) callbacks.onMicrophoneScrollReady { menuScrollState.dispatchRawDelta(it) }
-        onDispose { if (microphonePage) callbacks.onMicrophoneScrollReady(null) }
+        DisposableEffect(microphonePage, performancePage, menuScrollState) {
+            if (microphonePage || performancePage) {
+            callbacks.onMicrophoneScrollReady { menuScrollState.dispatchRawDelta(it) }
+        }
+            onDispose {
+                if (microphonePage || performancePage) {
+                    callbacks.onMicrophoneScrollReady(null)
+                }
+            }
     }
 
     LaunchedEffect(state.title, state.isSubmenu) {
@@ -590,6 +619,11 @@ private fun GameMenuContent(
     }
 
     val contentModifier = if (wideTouchMode) {
+        Modifier
+            .fillMaxWidth()
+            .height(maxMenuHeight)
+    } else if (specialKeysPage) {
+        // 特殊按键页固定为菜单满高，避免面板高度随按键数量跳动。
         Modifier
             .fillMaxWidth()
             .height(maxMenuHeight)
@@ -607,8 +641,12 @@ private fun GameMenuContent(
             state = state,
             callbacks = callbacks,
             crownGuideModifier = crownGuideModifier,
-            backFocusRequester = touchModeBackFocusRequester.takeIf { wideTouchMode || microphonePage },
-            backDownFocusRequester = initialFocusRequester.takeIf { wideTouchMode || microphonePage }
+            backFocusRequester = touchModeBackFocusRequester.takeIf {
+                wideTouchMode || microphonePage || performancePage
+            },
+            backDownFocusRequester = initialFocusRequester.takeIf {
+                wideTouchMode || microphonePage || performancePage
+            }
         )
 
         if (!state.isSubmenu) {
@@ -627,7 +665,17 @@ private fun GameMenuContent(
             )
         }
 
-        if (microphonePage) {
+        if (specialKeysPage) {
+            SpecialKeyPanel(
+                state = state,
+                specialKeys = specialKeyCallbacks,
+                initialFocusRequester = initialFocusRequester,
+                initialFocusModifier = initialFocusModifier,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            )
+        } else if (microphonePage) {
             MicrophoneDeviceList(state.microphone, callbacks.onMicrophoneInput,
                 initialFocusRequester, touchModeBackFocusRequester)
         } else if (wideTouchMode) {
@@ -658,6 +706,7 @@ private fun GameMenuContent(
                     modifier = Modifier.weight(1f),
                     initialFocusRequester = initialFocusRequester,
                     initialFocusIconKey = "microphone_input".takeIf { state.restoreMicrophoneEntry },
+                    initialFocusOptionKey = state.initialFocusOptionKey,
                     optionFocusModifier = initialFocusModifier
                 )
                 GameMenuCards(
@@ -677,6 +726,9 @@ private fun GameMenuContent(
                     callbacks.onSegmentClick,
                     initialFocusRequester = initialFocusRequester,
                     initialFocusIconKey = "microphone_input".takeIf { state.restoreMicrophoneEntry },
+                    initialFocusOptionKey = state.initialFocusOptionKey,
+                    inlineControlsFocusable = !performancePage,
+                    stableFocusKeys = state.pageLayout == GameMenuPageLayout.SPECIAL_KEYS,
                     optionFocusModifier = initialFocusModifier
                 )
                 if (state.pageLayout == GameMenuPageLayout.TOUCH_MODE) {

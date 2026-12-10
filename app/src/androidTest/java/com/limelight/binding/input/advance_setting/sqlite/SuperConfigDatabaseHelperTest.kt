@@ -8,6 +8,9 @@ import android.database.sqlite.SQLiteDatabase
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.limelight.binding.input.advance_setting.element.Element
+import com.limelight.binding.input.advance_setting.element.CrownEditHistoryManager
+import com.limelight.binding.input.advance_setting.ai.CrownAiProfileMemory
+import com.limelight.binding.input.advance_setting.element.DigitalCommonButton
 import com.limelight.binding.input.advance_setting.config.PageConfigController
 import com.limelight.utils.MathUtils
 import org.json.JSONArray
@@ -15,6 +18,9 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -143,6 +149,38 @@ class SuperConfigDatabaseHelperTest {
     }
 
     @Test
+    fun generatedProfileIsAtomicAndRememberedOnlyForTheChosenGame() {
+        val first = DigitalCommonButton.getInitialInfo()
+        val second = ContentValues(first).apply { put("element_text", "second") }
+        val host = java.util.UUID.randomUUID().toString()
+        val memory = CrownAiProfileMemory(context)
+        SuperConfigDatabaseHelper(context).use { db ->
+            db.writableDatabase.execSQL("CREATE TRIGGER fail_second BEFORE INSERT ON element " +
+                "WHEN NEW.element_text = 'second' BEGIN SELECT RAISE(ABORT, 'reject second element'); END")
+            assertEquals(null, db.createGeneratedConfig("Layout", listOf(first, second)))
+            assertEquals(emptyList<Long>(), db.queryAllConfigIds())
+            db.writableDatabase.execSQL("DROP TRIGGER fail_second")
+            val id = requireNotNull(db.createGeneratedConfig("Layout", listOf(first, second)))
+            assertEquals(2, db.queryAllElementIds(id).distinct().size)
+            assertEquals(false, first.containsKey("config_id"))
+            assertEquals(true, db.configExists(id))
+            try {
+                memory.remember(host, 1, id, 2400, 1080)
+                assertEquals(id, CrownAiProfileMemory(context).lookup(host.uppercase(), 1))
+                assertEquals(null, memory.lookup(host, 1, 1600, 900))
+                assertEquals(id, memory.lookup(host, 1, 2400, 1080))
+                assertEquals(null, memory.lookup(host, 2))
+                assertEquals(null, memory.lookup("other-$host", 1))
+                db.deleteConfig(id)
+                assertEquals(false, db.configExists(id))
+                assertEquals(null, memory.lookup(host, 1))
+            } finally {
+                memory.forget(host, 1)
+            }
+        }
+    }
+
+    @Test
     fun freshDatabaseCanBeOpenedRepeatedly() {
         repeat(2) {
             SuperConfigDatabaseHelper(context).use { helper ->
@@ -228,6 +266,104 @@ class SuperConfigDatabaseHelperTest {
             val mergedWheel = merged.getValue(Element.ELEMENT_TYPE_WHEEL_PAD.toLong())
             assertEquals("-1,$mergedChild", helper.queryElementAttribute(43, mergedGroup, "element_value"))
             assertEquals("gb$mergedGroup|Group,66|Key", helper.queryElementAttribute(43, mergedWheel, "element_value"))
+        }
+    }
+
+    @Test
+    fun failedElementInsertRollsBackTheEntireImportOrMerge() {
+        for (mode in listOf("import", "backup", "merge")) {
+            SuperConfigDatabaseHelper(context).use { helper ->
+                val db = helper.writableDatabase
+                db.execSQL("INSERT INTO config (config_id, config_name) VALUES (42, 'source'), (43, 'target')")
+                db.execSQL("INSERT INTO element (config_id, element_id, element_layer, element_text) VALUES (42, 1, 0, 'ok'), (42, 2, 0, 'fail')")
+                val payload = helper.exportConfig(42)
+                db.execSQL("""
+                    CREATE TRIGGER reject_import BEFORE INSERT ON element
+                    WHEN NEW.element_text = 'fail'
+                    BEGIN SELECT RAISE(ABORT, 'test import failure'); END
+                """.trimIndent())
+
+                val configsBefore = helper.queryAllConfigIds().toList()
+                val targetBefore = helper.queryAllElementIds(43).toList()
+                val result = when (mode) {
+                    "backup" -> helper.importConfigForBackup(payload)
+                    "merge" -> helper.mergeConfig(payload, 43)
+                    else -> helper.importConfig(payload)
+                }
+
+                assertEquals(-1, result)
+                assertEquals(configsBefore, helper.queryAllConfigIds())
+                assertEquals(targetBefore, helper.queryAllElementIds(43))
+                assertEquals(listOf(1L, 2L), helper.queryAllElementIds(42))
+            }
+            cleanup()
+        }
+    }
+
+    @Test
+    fun undoRestoresSqlNullAndKeepsFailedEntriesRetryable() {
+        SuperConfigDatabaseHelper(context).use { helper ->
+            val database = helper.writableDatabase
+            database.execSQL("INSERT INTO config (config_id, config_name) VALUES (42, 'layout')")
+            database.execSQL("INSERT INTO element (config_id, element_id, element_layer, element_text) VALUES (42, 1, 0, NULL)")
+            val history = CrownEditHistoryManager()
+            val before = history.captureElementSnapshot(helper, 42, 1)
+            database.execSQL("UPDATE element SET element_text = 'custom' WHERE config_id = 42")
+            history.commitSingleElement(1, before, history.captureElementSnapshot(helper, 42, 1))
+            assertEquals(1L, history.undo(helper, 42)?.focusElementId)
+            assertNull(helper.queryElementAttribute(42, 1, "element_text"))
+            database.execSQL("DELETE FROM element WHERE config_id = 42")
+            assertNull(history.redo(helper, 42))
+            assertTrue(history.canRedo())
+            assertFalse(history.canUndo())
+        }
+    }
+
+    @Test
+    fun failedUndoRollsBackAllElementsAndKeepsTheHistoryEntry() {
+        SuperConfigDatabaseHelper(context).use { helper ->
+            val database = helper.writableDatabase
+            database.execSQL("INSERT INTO config (config_id, config_name) VALUES (42, 'layout')")
+            database.execSQL("INSERT INTO element (config_id, element_id, element_layer, element_text) VALUES (42, 1, 0, 'first'), (42, 2, 0, 'second')")
+            val history = CrownEditHistoryManager()
+            val before = history.captureConfigSnapshot(helper, 42)
+            database.execSQL("UPDATE element SET element_text = 'changed' WHERE config_id = 42")
+            history.commitFullConfig(before, history.captureConfigSnapshot(helper, 42), themeBefore = "old", themeAfter = "new")
+            database.execSQL("""
+                CREATE TRIGGER reject_undo BEFORE INSERT ON element
+                WHEN NEW.element_id = 2
+                BEGIN SELECT RAISE(ABORT, 'test undo failure'); END
+            """.trimIndent())
+
+            assertNull(history.undo(helper, 42))
+            assertTrue(history.canUndo())
+            assertFalse(history.canRedo())
+            assertEquals(listOf(1L, 2L), helper.queryAllElementIds(42))
+            assertEquals("changed", helper.queryElementAttribute(42, 1, "element_text"))
+            assertEquals("changed", helper.queryElementAttribute(42, 2, "element_text"))
+
+            database.execSQL("DROP TRIGGER reject_undo")
+            assertEquals("old", history.undo(helper, 42)?.theme)
+            assertEquals("first", helper.queryElementAttribute(42, 1, "element_text"))
+            assertEquals("second", helper.queryElementAttribute(42, 2, "element_text"))
+            assertEquals("new", history.redo(helper, 42)?.theme)
+            assertEquals("changed", helper.queryElementAttribute(42, 1, "element_text"))
+        }
+    }
+
+    @Test
+    fun malformedElementsAndMissingMergeTargetDoNotChangeProfiles() {
+        SuperConfigDatabaseHelper(context).use { helper ->
+            helper.writableDatabase.execSQL("INSERT INTO config (config_id, config_name) VALUES (42, 'source')")
+            val settings = JSONObject().put("config_id", 42).put("config_name", "broken").toString()
+            val elements = "null"
+            val malformed = JSONObject().put("version", 10).put("settings", settings).put("elements", elements)
+                .put("md5", MathUtils.computeMD5("10$settings$elements")).toString()
+
+            assertEquals(-1, helper.importConfig(malformed))
+            assertEquals(-1, helper.mergeConfig(helper.exportConfig(42), 999))
+            assertEquals(listOf(42L), helper.queryAllConfigIds())
+            assertEquals(emptyList<Long>(), helper.queryAllElementIds(999))
         }
     }
 

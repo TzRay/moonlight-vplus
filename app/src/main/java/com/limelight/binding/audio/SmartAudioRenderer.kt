@@ -22,7 +22,8 @@ class SmartAudioRenderer(
     private val enableSystemAudioHaptics: Boolean = false,
     private val onSystemAudioHapticsActiveChanged: (Boolean) -> Unit = {},
     private val onAudioPresentationClock: (framePosition: Long, systemNanoTime: Long, sampleRate: Int) -> Unit = { _, _, _ -> },
-    private val useAc3Iec61937: Boolean = false
+    private val useAc3Iec61937: Boolean = false,
+    private val compensateMatDrift: Boolean = false
 ) : AudioRenderer, MatCarrierConsumer {
 
     @Volatile private var delegate: AudioRenderer? = null
@@ -60,7 +61,7 @@ class SmartAudioRenderer(
     ): Int {
         onAudioPresentationClock(-1L, -1L, 0)
         if (codec == MoonBridge.AUDIO_CODEC_MAT_LIVE) {
-            val mat = MatPassthroughRenderer(context)
+            val mat = MatPassthroughRenderer(context, compensateMatDrift)
             val result = mat.setup(audioConfiguration, sampleRate, samplesPerFrame, codec, bitrate)
             if (result == 0) install(mat) else mat.cleanup()
             return result
@@ -118,10 +119,13 @@ class SmartAudioRenderer(
             onSystemAudioHapticsActiveChanged,
             onAudioPresentationClock
         )
-        val res = pcm.setup(audioConfiguration, sampleRate, samplesPerFrame, codec, bitrate)
-        if (res == 0) {
-            install(pcm)
-        }
+        return setupOpus(pcm, audioConfiguration, sampleRate, samplesPerFrame, bitrate)
+    }
+
+    internal fun setupOpus(pcm: AndroidAudioRenderer, configuration: MoonBridge.AudioConfiguration,
+                           sampleRate: Int, samplesPerFrame: Int, bitrate: Int): Int {
+        val res = pcm.setup(configuration, sampleRate, samplesPerFrame, MoonBridge.AUDIO_CODEC_OPUS, bitrate)
+        if (res == 0) install(pcm) else pcm.cleanup()
         return res
     }
 
@@ -163,26 +167,41 @@ class SmartAudioRenderer(
         output?.cleanup()
     }
 
-    @Synchronized fun pauseProcessing() {
-        if (backgroundPaused) return
-        backgroundPaused = true
-        if (matSession != 0L) MoonBridge.setMatBackgroundPaused(matSession, true)
-        if (!stopped) pauseOutput(delegate)
+    fun pauseProcessing() {
+        val pauseOpus = synchronized(this) {
+            if (backgroundPaused) return
+            backgroundPaused = true
+            if (matSession != 0L) MoonBridge.setMatBackgroundPaused(matSession, true)
+            if (stopped) return
+            val output = delegate
+            if (output is AndroidAudioRenderer) output.requestPause() else {
+                pauseOutput(output)
+                return
+            }
+        }
+        pauseOpus?.invoke()
     }
 
-    @Synchronized fun resumeProcessing() {
-        if (!backgroundPaused) return
-        backgroundPaused = false
-        // The MAT worker may already have closed its suspended renderer.
-        // The common library matches the original connection epoch on resume.
-        if (matSession != 0L) MoonBridge.setMatBackgroundPaused(matSession, false)
-        if (stopped) return
-        when (val output = delegate) {
-            is AndroidAudioRenderer -> output.resumeProcessing()
-            is PcmPassthroughRenderer -> output.resumeProcessing()
-            is Ac3PassthroughRenderer -> output.resumeProcessing()
-            is Ac3Iec61937Renderer -> output.resumeProcessing()
+    fun resumeProcessing() {
+        val startOpus = synchronized(this) {
+            val output = delegate
+            if (backgroundPaused) {
+                backgroundPaused = false
+                // Match the connection even if the suspended MAT renderer has closed.
+                if (matSession != 0L) MoonBridge.setMatBackgroundPaused(matSession, false)
+            } else if (output !is AndroidAudioRenderer) {
+                return
+            }
+            if (stopped) return
+            when (output) {
+                is AndroidAudioRenderer -> output.requestResume()
+                is PcmPassthroughRenderer -> { output.resumeProcessing(); return }
+                is Ac3PassthroughRenderer -> { output.resumeProcessing(); return }
+                is Ac3Iec61937Renderer -> { output.resumeProcessing(); return }
+                else -> return
+            }
         }
+        startOpus?.invoke()
     }
 
     fun detachSystemAudioHaptics(): Boolean = when (val current = delegate) {
